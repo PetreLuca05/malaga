@@ -201,7 +201,12 @@ async function updateApp(notify = false) {
     await git('remote', 'add', 'origin', REPO);
     const f = await git('fetch', '-q', 'origin', 'main');
     if (!f.ok) { say('Update failed', f.stderr.trim().slice(0, 180)); return { ok: false, text: 'Could not reach GitHub' }; }
-    await git('reset', '-q', 'origin/main');            // take the repo's history, keep the files as they are
+    const keepConf = fs.existsSync(CONFIG) ? fs.readFileSync(CONFIG) : null;
+    await git('reset', '-q', '--hard', 'origin/main');  // the files become the repo's newest version
+    if (keepConf) fs.writeFileSync(CONFIG, keepConf);    // your settings stay yours
+    say('Background Watcher updated', 'Connected to GitHub. Restarting with the newest version.');
+    setTimeout(() => { app.relaunch(); app.isQuitting = true; app.exit(0); }, 1200);
+    return { ok: true, text: 'Updated, restarting…' };
   }
   const before = (await git('rev-parse', 'HEAD')).stdout.trim();
   const keep = fs.existsSync(CONFIG) ? fs.readFileSync(CONFIG) : null;
