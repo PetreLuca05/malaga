@@ -3,6 +3,7 @@ contextBridge.exposeInMainWorld('watcher', {
   state: () => ipcRenderer.invoke('state'),
   read: file => ipcRenderer.invoke('read', file),
   runNow: () => ipcRenderer.invoke('run-now'),
+  update: () => ipcRenderer.invoke('update'),
   draft: day => ipcRenderer.invoke('draft', day),
   setActive: on => ipcRenderer.invoke('set-active', on),
   setAI: on => ipcRenderer.invoke('set-ai', on),

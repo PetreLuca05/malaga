@@ -149,6 +149,7 @@ app.whenReady().then(() => {
   tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate([
     { label: 'Open Background Watcher', click: showWindow },
     { label: 'Check now', click: () => runNow(true) },
+    { label: 'Update to the newest version', click: () => updateApp(true) },
     { type: 'separator' },
     { label: 'Quit the eye (the watcher keeps running)', click: () => { app.isQuitting = true; app.quit(); } },
   ])));
@@ -184,6 +185,39 @@ function runNow(notify = false) {
     child.on('error', () => done(false));
   });
 }
+
+// ---------- update ----------
+// Gets the newest version from GitHub (PetreLuca05/background-watcher) and restarts the app.
+// Your own settings in worklog.json are kept. A folder that was copied rather than cloned is
+// connected to the repo the first time.
+const REPO = 'https://github.com/PetreLuca05/background-watcher.git';
+
+async function updateApp(notify = false) {
+  const git = (...a) => run('git', ['-C', HERE, ...a]);
+  const say = (title, body) => { if (notify && Notification.isSupported()) new Notification({ title, body }).show(); };
+  if (!(await git('--version')).ok) { say('Update failed', 'Git is not installed.'); return { ok: false, text: 'Git is not installed' }; }
+  if (!fs.existsSync(path.join(HERE, '.git'))) {
+    await git('init', '-q', '-b', 'main');
+    await git('remote', 'add', 'origin', REPO);
+    const f = await git('fetch', '-q', 'origin', 'main');
+    if (!f.ok) { say('Update failed', f.stderr.trim().slice(0, 180)); return { ok: false, text: 'Could not reach GitHub' }; }
+    await git('reset', '-q', 'origin/main');            // take the repo's history, keep the files as they are
+  }
+  const before = (await git('rev-parse', 'HEAD')).stdout.trim();
+  const keep = fs.existsSync(CONFIG) ? fs.readFileSync(CONFIG) : null;
+  await git('checkout', '--', 'worklog.json');
+  const pull = await git('pull', '-q', '--ff-only', 'origin', 'main');
+  if (keep) fs.writeFileSync(CONFIG, keep);             // your project levels and settings stay yours
+  if (!pull.ok) { say('Update failed', pull.stderr.trim().slice(0, 180)); return { ok: false, text: 'Update failed: ' + pull.stderr.trim().split('\n').pop() }; }
+  const after = (await git('rev-parse', 'HEAD')).stdout.trim();
+  if (before === after) { say('Background Watcher', 'Already the newest version.'); return { ok: true, text: 'Already up to date' }; }
+  const changed = (await git('diff', '--name-only', before, after)).stdout;
+  if (!MAC && changed.includes('app/package.json')) await run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--prefix', __dirname, '--silent']);
+  say('Background Watcher updated', 'Restarting with the newest version.');
+  setTimeout(() => { app.relaunch(); app.isQuitting = true; app.exit(0); }, 1200);
+  return { ok: true, text: 'Updated, restarting…' };
+}
+ipcMain.handle('update', () => updateApp(false));
 
 // ---------- screenshots ----------
 // Every few minutes while you are at the computer and the watcher is on, it takes a picture of each

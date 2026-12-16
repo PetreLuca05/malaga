@@ -194,3 +194,5 @@ $('recordBtn').onclick = () => recorder ? recorder.stop() : pickSource();
 W.onRefresh(load);
 setInterval(load, 60 * 1000);
 load();
+
+$('update').onclick = async e => { const b = e.target; b.disabled = true; b.textContent = 'Updating…'; const r = await W.update(); b.textContent = r.text; if (!/restarting/.test(r.text)) setTimeout(() => { b.disabled = false; b.textContent = 'Update'; }, 3500); };
