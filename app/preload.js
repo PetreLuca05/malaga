@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('watcher', {
   deleteMedia: (day, name) => ipcRenderer.invoke('delete-media', day, name),
   reveal: (day, name) => ipcRenderer.invoke('reveal-media', day, name),
   sources: () => ipcRenderer.invoke('sources'),
-  saveClip: bytes => ipcRenderer.invoke('save-clip', bytes),
+  saveClip: (bytes, name) => ipcRenderer.invoke('save-clip', bytes, name),
+  onAutoClip: fn => ipcRenderer.on('auto-clip', (_e, job) => fn(job)),
 });

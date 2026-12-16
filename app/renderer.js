@@ -196,3 +196,21 @@ setInterval(load, 60 * 1000);
 load();
 
 $('update').onclick = async e => { const b = e.target; b.disabled = true; b.textContent = 'Updating…'; const r = await W.update(); b.textContent = r.text; if (!/restarting/.test(r.text)) setTimeout(() => { b.disabled = false; b.textContent = 'Update'; }, 3500); };
+
+// Automatic clips: the app asks for a short silent clip of the window you are working in.
+W.onAutoClip(async ({ id, seconds, name }) => {
+  if (recorder) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxFrameRate: 24, maxWidth: 1920, maxHeight: 1200 } } });
+    const chunks = [];
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 3000000 });
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const buf = await new Blob(chunks, { type: 'video/webm' }).arrayBuffer();
+      if (buf.byteLength > 20000) await W.saveClip(new Uint8Array(buf), name);
+    };
+    rec.start();
+    setTimeout(() => rec.state === 'recording' && rec.stop(), Math.min(15, Math.max(3, seconds)) * 1000);
+  } catch {}
+});

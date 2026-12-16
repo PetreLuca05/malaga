@@ -128,7 +128,7 @@ function createWindow() {
     title: 'Background Watcher', backgroundColor: '#0b0b0c',
     titleBarStyle: MAC ? 'hiddenInset' : 'default',
     icon: path.join(__dirname, 'icons', 'app.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.loadFile(path.join(__dirname, 'index.html'));
   win.on('close', e => { if (!app.isQuitting) { e.preventDefault(); win.hide(); if (MAC) app.dock.hide(); } });
@@ -156,8 +156,8 @@ app.whenReady().then(() => {
   createWindow();
   refreshTray();
   setInterval(refreshTray, 60 * 1000);
-  setTimeout(captureIfDue, 60 * 1000);
-  setInterval(captureIfDue, 60 * 1000);
+  setTimeout(autoTick, 30 * 1000);
+  setInterval(autoTick, 20 * 1000);
 });
 
 app.on('window-all-closed', e => e.preventDefault());
@@ -219,6 +219,77 @@ async function updateApp(notify = false) {
 }
 ipcMain.handle('update', () => updateApp(false));
 
+// ---------- automatic shots and clips ----------
+// Every 20 seconds, while you are at the computer and the watcher is on, it looks at the front-most
+// window that shows your code or your work (an editor, a terminal, the Claude app, a preview of your
+// project in a browser). When that window has changed since it was last captured, it takes a picture
+// (at most one per window every couple of minutes) and now and then a short clip of it.
+// Settings in worklog.json under "screenshots": auto, min_gap_seconds, clip_every_minutes, clip_seconds.
+
+const lastLook = {};   // source id -> small bitmap from the last look
+const lastShot = {};   // source id -> time of the last picture
+let lastClip = 0, ticking = false;
+
+function changed(id, bmp) {
+  const prev = lastLook[id];
+  lastLook[id] = bmp;
+  if (!prev || prev.length !== bmp.length) return true;
+  let diff = 0;
+  for (let i = 0; i < bmp.length; i += 4) diff += Math.abs(bmp[i] - prev[i]) + Math.abs(bmp[i + 1] - prev[i + 1]) + Math.abs(bmp[i + 2] - prev[i + 2]);
+  return diff / (bmp.length / 4) / 3 > 2.5;   // average change per pixel, 0-255
+}
+
+async function frontWanted(conf) {
+  const small = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 120, height: 75 } });
+  if (MAC && fs.existsSync(WINDOWS_HELPER)) {
+    let list = [];
+    try { list = JSON.parse((await run(WINDOWS_HELPER, [])).stdout); } catch {}
+    for (const w of list) {                      // listed front to back
+      if (!wanted(w.app, w.title, conf)) continue;
+      const src = small.find(s => s.id.startsWith(`window:${w.id}:`));
+      return src ? { src, cg: w } : null;
+    }
+    return null;
+  }
+  for (const src of small) {
+    if (wanted(src.name.split(' - ').pop(), src.name, conf)) return { src };
+  }
+  return null;
+}
+
+async function autoTick() {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const conf = Object.assign({ auto: true, min_gap_seconds: 120, clip_every_minutes: 10, clip_seconds: 8 }, shotSettings());
+    if (conf.on === false || conf.auto === false) return;
+    if (powerMonitor.getSystemIdleTime() > 120 || powerMonitor.getSystemIdleState(120) === 'locked') return;
+    if (!(await isActive())) return;
+    const hit = await frontWanted(conf);
+    if (!hit || hit.src.thumbnail.isEmpty()) return;
+    const id = hit.src.id;
+    if (!changed(id, hit.src.thumbnail.toBitmap())) return;
+    const now = Date.now();
+    if (now - lastClip > conf.clip_every_minutes * 60000 && win && !win.isDestroyed()) {
+      lastClip = now; lastShot[id] = now;
+      win.webContents.send('auto-clip', { id, seconds: conf.clip_seconds, name: safe(hit.cg ? hit.cg.app : hit.src.name) });
+      return;
+    }
+    if (now - (lastShot[id] || 0) < conf.min_gap_seconds * 1000) return;
+    lastShot[id] = now;
+    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+    const label = hit.cg ? `${safe(hit.cg.app)} - ${safe(hit.cg.title)}` : safe(hit.src.name);
+    const file = path.join(dayFolder(), `${stamp} ${label}.jpg`);
+    if (hit.cg) {
+      await run('/usr/sbin/screencapture', ['-x', '-o', '-t', 'jpg', '-l', String(hit.cg.id), file]);
+    } else {
+      const big = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 2560, height: 1600 } });
+      const s = big.find(x => x.id === id);
+      if (s && !s.thumbnail.isEmpty()) fs.writeFileSync(file, s.thumbnail.toJPEG(85));
+    }
+  } catch {} finally { ticking = false; }
+}
+
 // ---------- screenshots ----------
 // Every few minutes while you are at the computer and the watcher is on, it takes a picture of each
 // code editor window, and of browser windows whose title shows your own work (localhost, a project name).
@@ -226,8 +297,19 @@ ipcMain.handle('update', () => updateApp(false));
 
 let lastCapture = 0;
 
+// Always counted as your code or your work, on top of what worklog.json lists.
+const CODE_APPS = ['Code', 'Visual Studio Code', 'Cursor', 'Xcode', 'Simulator', 'Android Studio', 'Unity', 'Blender',
+  'Terminal', 'iTerm2', 'Warp', 'Windows Terminal', 'PowerShell', 'Command Prompt', 'Claude', 'GitHub Desktop', 'Unreal Editor'];
+const WORK_TITLES = ['localhost', '127.0.0.1', 'Lucra', 'TapLedger', 'Deadground', 'Docvex', 'Rezi', 'Magia', 'Claude Code',
+  'claude.ai/code', 'Artifact', 'Projects hub', 'Background Watcher', 'PetreLuca05', 'GitHub', 'Supabase', 'Cloudflare'];
+
 function shotSettings() {
-  return Object.assign({ every_minutes: 15, apps: [], browsers: [], browser_titles: [] }, readJSON(CONFIG, {}).screenshots || {});
+  const c = Object.assign({ every_minutes: 15, apps: [], browsers: [], browser_titles: [] }, readJSON(CONFIG, {}).screenshots || {});
+  const uniq = a => [...new Set(a)];
+  c.apps = uniq([...c.apps, ...CODE_APPS]);
+  c.browsers = uniq(c.browsers.filter(b => !CODE_APPS.includes(b)));
+  c.browser_titles = uniq([...c.browser_titles, ...WORK_TITLES]);
+  return c;
 }
 
 function dayFolder(date = new Date()) {
@@ -355,8 +437,8 @@ ipcMain.handle('sources', async () => {
   const sources = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 200 } });
   return sources.map(s => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL() }));
 });
-ipcMain.handle('save-clip', (_e, bytes) => {
-  const file = path.join(dayFolder(), `${new Date().toTimeString().slice(0, 5).replace(':', '')} clip.webm`);
+ipcMain.handle('save-clip', (_e, bytes, name) => {
+  const file = path.join(dayFolder(), `${new Date().toTimeString().slice(0, 8).replace(/:/g, '')} clip${name ? ' - ' + safe(name) : ''}.webm`);
   fs.writeFileSync(file, Buffer.from(bytes));
   return path.basename(file);
 });
