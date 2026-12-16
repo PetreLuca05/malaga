@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' file: data:; media-src 'self' file: blob:">
+<title>Background Watcher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><img src="icons/app.png" alt=""><span>Background Watcher</span></div>
+  <div class="status">
+    <span id="dot" class="dot"></span><span id="statusText">…</span>
+    <label class="switch" title="Watching on or off"><input type="checkbox" id="active"><span></span></label>
+    <button id="runNow" class="ghost">Check now</button>
+  </div>
+</header>
+<div class="main">
+  <nav>
+    <button data-view="days" class="on">Days</button>
+    <button data-view="projects">Projects</button>
+    <button data-view="ai">AI and spending</button>
+    <button id="openFolder" class="link">Open WorkLog folder</button>
+  </nav>
+
+  <section id="days" class="view on">
+    <aside id="dayList"></aside>
+    <article>
+      <div class="dayHead">
+        <h2 id="dayTitle">No days yet</h2>
+        <div class="tabs"><button data-tab="draft" class="on">Draft</button><button data-tab="log">Hourly log</button><button data-tab="shots">Screenshots</button></div>
+        <button id="draftNow" class="primary">Write draft now</button>
+      </div>
+      <p id="draftNote" class="note"></p>
+      <div id="shotTools" class="row tools"><button id="shootNow" class="ghost">Take screenshots now</button><button id="recordBtn" class="ghost">Record a clip</button><span class="note" id="shotNote">Star the ones you want in a post.</span></div>
+      <div id="picker" class="picker"></div>
+      <div id="dayBody" class="md"></div>
+    </article>
+  </section>
+
+  <section id="projects" class="view">
+    <h2>What Claude may see, per project</h2>
+    <p class="note">Off: not logged. Names: file names, line counts and commit messages. Code: also the code changes, without secret files, with keys blanked. Changes count from the next hourly check.</p>
+    <div id="projectList" class="list"></div>
+  </section>
+
+  <section id="ai" class="view">
+    <h2>Daily drafts</h2>
+    <div class="row card">
+      <div><b>Written by Claude</b><p class="note">Off: a free plain summary made by the script, no AI.</p></div>
+      <label class="switch big"><input type="checkbox" id="aiOn"><span></span></label>
+    </div>
+    <div class="card">
+      <b>Anthropic API key</b> <span id="keyState" class="pill"></span>
+      <p class="note">Kept in your <span id="keyPlace">Keychain</span>, never in this folder. Used once a day for the draft, or when you press Write draft now.</p>
+      <div class="row"><input type="password" id="key" placeholder="sk-ant-…" autocomplete="off" spellcheck="false"><button id="saveKey" class="primary">Save key</button><button id="removeKey" class="ghost">Remove</button></div>
+      <p id="keyMsg" class="note"></p>
+    </div>
+    <h2>Spending history</h2>
+    <div class="totals"><div><span>This month</span><b id="month">$0.00</b></div><div><span>All time</span><b id="total">$0.00</b></div><div><span>Drafts written</span><b id="count">0</b></div></div>
+    <div id="spending" class="list"></div>
+  </section>
+</div>
+<script src="renderer.js"></script>
+</body>
+</html>

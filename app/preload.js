@@ -1,0 +1,21 @@
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('watcher', {
+  state: () => ipcRenderer.invoke('state'),
+  read: file => ipcRenderer.invoke('read', file),
+  runNow: () => ipcRenderer.invoke('run-now'),
+  draft: day => ipcRenderer.invoke('draft', day),
+  setActive: on => ipcRenderer.invoke('set-active', on),
+  setAI: on => ipcRenderer.invoke('set-ai', on),
+  setLevel: (name, level) => ipcRenderer.invoke('set-level', name, level),
+  setKey: key => ipcRenderer.invoke('set-key', key),
+  removeKey: () => ipcRenderer.invoke('remove-key'),
+  openFolder: () => ipcRenderer.invoke('open-folder'),
+  onRefresh: fn => ipcRenderer.on('refresh', fn),
+  media: day => ipcRenderer.invoke('media', day),
+  captureNow: () => ipcRenderer.invoke('capture-now'),
+  togglePick: (day, name) => ipcRenderer.invoke('toggle-pick', day, name),
+  deleteMedia: (day, name) => ipcRenderer.invoke('delete-media', day, name),
+  reveal: (day, name) => ipcRenderer.invoke('reveal-media', day, name),
+  sources: () => ipcRenderer.invoke('sources'),
+  saveClip: bytes => ipcRenderer.invoke('save-clip', bytes),
+});

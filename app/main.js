@@ -1,0 +1,314 @@
+// Background Watcher: the eye in the menu bar (Mac) or tray (Windows).
+// Click it to open the window. The watcher itself is worklog.py, run every hour by launchd / Task Scheduler.
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, desktopCapturer, powerMonitor } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { execFile, spawn } = require('child_process');
+
+const HERE = path.resolve(__dirname, '..');            // the Background Watcher folder
+const SCRIPT = path.join(HERE, 'worklog.py');
+const CONFIG = path.join(HERE, 'worklog.json');
+const OUT = path.join(os.homedir(), 'WorkLog');
+const MAC = process.platform === 'darwin';
+const PLIST = path.join(os.homedir(), 'Library/LaunchAgents/com.petreluca.worklog.plist');
+const KEY_FILE = path.join(os.homedir(), '.worklog-anthropic-key');
+
+let tray, win;
+const SHOTS = path.join(OUT, 'shots');
+const WINDOWS_HELPER = path.join(__dirname, 'windows-helper');
+
+function run(cmd, args) {
+  return new Promise(resolve => execFile(cmd, args, { windowsHide: true }, (err, stdout, stderr) =>
+    resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || '') })));
+}
+
+function python() {
+  if (MAC) return '/usr/bin/python3';
+  return 'python';
+}
+
+function readJSON(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+function readLines(file) {
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; }
+}
+
+// ---------- state ----------
+
+async function isActive() {
+  if (MAC) return (await run('/bin/launchctl', ['print', `gui/${process.getuid()}/com.petreluca.worklog`])).ok;
+  const r = await run('schtasks', ['/Query', '/TN', 'WorkLog', '/FO', 'CSV', '/NH']);
+  return r.ok && !/Disabled/i.test(r.stdout);
+}
+
+function lastRun() {
+  let last = 0;
+  try {
+    for (const f of fs.readdirSync(OUT)) if (f.startsWith('.state-')) last = Math.max(last, (readJSON(path.join(OUT, f), {}).last_run || 0));
+  } catch {}
+  return last ? last * 1000 : null;
+}
+
+async function hasKey() {
+  if (fs.existsSync(KEY_FILE)) return true;
+  if (MAC) return (await run('/usr/bin/security', ['find-generic-password', '-s', 'worklog-anthropic'])).ok;
+  return !!process.env.ANTHROPIC_API_KEY;
+}
+
+function days() {
+  const map = {};
+  try {
+    for (const f of fs.readdirSync(OUT)) {
+      const m = f.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(-draft)?\.md$/);
+      if (!m) continue;
+      const d = (map[m[1]] ||= { day: m[1], logs: [], drafts: [] });
+      (m[3] ? d.drafts : d.logs).push(f);
+    }
+  } catch {}
+  return Object.values(map).sort((a, b) => b.day.localeCompare(a.day));
+}
+
+function projects(config) {
+  const seen = new Map();
+  try {
+    for (const f of fs.readdirSync(OUT)) if (f.endsWith('.jsonl') && /^\d{4}-/.test(f))
+      for (const r of readLines(path.join(OUT, f))) for (const p of r.projects || [])
+        seen.set(p.project, { name: p.project, path: p.path, last: r.time });
+  } catch {}
+  for (const name of Object.keys(config.projects || {})) if (!seen.has(name)) seen.set(name, { name, path: '', last: '' });
+  const levels = Object.fromEntries(Object.entries(config.projects || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  return [...seen.values()].map(p => ({ ...p, level: levels[p.name.toLowerCase()] || 'names' }))
+    .sort((a, b) => (b.last || '').localeCompare(a.last || '') || a.name.localeCompare(b.name));
+}
+
+async function state() {
+  const config = readJSON(CONFIG, {});
+  return {
+    active: await isActive(),
+    lastRun: lastRun(),
+    ai: config.ai !== false,
+    model: config.model || 'claude-sonnet-5-5',
+    hasKey: await hasKey(),
+    days: days(),
+    projects: projects(config),
+    spending: readLines(path.join(OUT, 'spending.jsonl')).reverse(),
+    platform: process.platform,
+  };
+}
+
+function saveConfig(change) {
+  const config = readJSON(CONFIG, {});
+  change(config);
+  fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2) + '\n');
+}
+
+// ---------- window and tray ----------
+
+function icon(on) {
+  const name = MAC ? (on ? 'eyeTemplate.png' : 'eye-offTemplate.png') : (on ? 'eye-win.png' : 'eye-off-win.png');
+  const image = nativeImage.createFromPath(path.join(__dirname, 'icons', name));
+  if (MAC) image.setTemplateImage(true);
+  return image;
+}
+
+async function refreshTray() {
+  const on = await isActive();
+  const last = lastRun();
+  const fresh = last && Date.now() - last < 2 * 3600 * 1000;
+  tray.setImage(icon(on && fresh));
+  tray.setToolTip(on ? 'Background Watcher: watching' : 'Background Watcher: paused');
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 980, height: 680, minWidth: 760, minHeight: 520, show: false,
+    title: 'Background Watcher', backgroundColor: '#0b0b0c',
+    titleBarStyle: MAC ? 'hiddenInset' : 'default',
+    icon: path.join(__dirname, 'icons', 'app.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadFile(path.join(__dirname, 'index.html'));
+  win.on('close', e => { if (!app.isQuitting) { e.preventDefault(); win.hide(); if (MAC) app.dock.hide(); } });
+}
+
+function showWindow() {
+  if (!win) createWindow();
+  if (MAC) app.dock.show();
+  win.show();
+  win.focus();
+  win.webContents.send('refresh');
+}
+
+app.whenReady().then(() => {
+  if (MAC) app.dock.hide();
+  tray = new Tray(icon(true));
+  tray.on('click', showWindow);
+  tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Background Watcher', click: showWindow },
+    { label: 'Check now', click: () => runNow() },
+    { type: 'separator' },
+    { label: 'Quit the eye (the watcher keeps running)', click: () => { app.isQuitting = true; app.quit(); } },
+  ])));
+  createWindow();
+  refreshTray();
+  setInterval(refreshTray, 60 * 1000);
+  setTimeout(captureIfDue, 60 * 1000);
+  setInterval(captureIfDue, 60 * 1000);
+});
+
+app.on('window-all-closed', e => e.preventDefault());
+app.on('activate', showWindow);
+if (!app.requestSingleInstanceLock()) app.quit(); else app.on('second-instance', showWindow);
+
+function runNow() {
+  return new Promise(resolve => {
+    const child = spawn(python(), [SCRIPT], { windowsHide: true });
+    child.on('close', code => { refreshTray(); resolve(code === 0); });
+    child.on('error', () => resolve(false));
+  });
+}
+
+// ---------- screenshots ----------
+// Every few minutes while you are at the computer and the watcher is on, it takes a picture of each
+// code editor window, and of browser windows whose title shows your own work (localhost, a project name).
+// Nothing else on screen is captured. Pictures go to ~/WorkLog/shots/<day>/.
+
+let lastCapture = 0;
+
+function shotSettings() {
+  return Object.assign({ every_minutes: 15, apps: [], browsers: [], browser_titles: [] }, readJSON(CONFIG, {}).screenshots || {});
+}
+
+function dayFolder(date = new Date()) {
+  const dir = path.join(SHOTS, date.toLocaleDateString('sv'));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function wanted(appName, title, conf) {
+  const t = (title || '').toLowerCase();
+  if (conf.apps.some(a => a.toLowerCase() === appName.toLowerCase())) return true;
+  if (conf.browsers.some(b => b.toLowerCase() === appName.toLowerCase()))
+    return conf.browser_titles.some(w => t.includes(w.toLowerCase()));
+  return false;
+}
+
+const safe = s => s.replace(/[^\w\- .]+/g, '').trim().slice(0, 60) || 'window';
+
+async function captureNow() {
+  const conf = shotSettings();
+  const dir = dayFolder();
+  const stamp = new Date().toTimeString().slice(0, 5).replace(':', '');
+  let saved = 0;
+  if (MAC && fs.existsSync(WINDOWS_HELPER)) {
+    const r = await run(WINDOWS_HELPER, []);
+    let list = [];
+    try { list = JSON.parse(r.stdout); } catch {}
+    for (const w of list.filter(w => wanted(w.app, w.title, conf)).slice(0, 4)) {
+      const file = path.join(dir, `${stamp} ${safe(w.app)} - ${safe(w.title)}.jpg`);
+      if ((await run('/usr/sbin/screencapture', ['-x', '-o', '-t', 'jpg', '-l', String(w.id), file])).ok && fs.existsSync(file)) saved++;
+    }
+  } else {
+    const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 2560, height: 1600 } });
+    for (const src of sources) {
+      const appName = src.name.split(' - ').pop();
+      if (!wanted(appName, src.name, conf) || src.thumbnail.isEmpty()) continue;
+      fs.writeFileSync(path.join(dir, `${stamp} ${safe(src.name)}.jpg`), src.thumbnail.toJPEG(85));
+      if (++saved >= 4) break;
+    }
+  }
+  return saved;
+}
+
+async function captureIfDue() {
+  const conf = shotSettings();
+  if (conf.on === false || Date.now() - lastCapture < conf.every_minutes * 60 * 1000) return;
+  if (powerMonitor.getSystemIdleTime() > 180 || powerMonitor.getSystemIdleState(180) === 'locked') return;
+  if (!(await isActive())) return;
+  lastCapture = Date.now();
+  try { await captureNow(); } catch {}
+}
+
+function media(day) {
+  const dir = path.join(SHOTS, day);
+  const picks = readJSON(path.join(dir, 'picks.json'), []);
+  let files = [];
+  try { files = fs.readdirSync(dir).filter(f => /\.(jpe?g|png|webm|mov|mp4)$/i.test(f)).sort(); } catch {}
+  return files.map(f => ({ name: f, url: 'file://' + path.join(dir, f), video: /\.(webm|mov|mp4)$/i.test(f), pick: picks.includes(f) }));
+}
+
+// ---------- what the window can ask ----------
+
+ipcMain.handle('state', () => state());
+ipcMain.handle('read', (_e, file) => {
+  const full = path.join(OUT, path.basename(file));
+  try { return fs.readFileSync(full, 'utf8'); } catch { return ''; }
+});
+ipcMain.handle('run-now', () => runNow());
+ipcMain.handle('draft', (_e, day) => new Promise(resolve => {
+  const child = spawn(python(), [SCRIPT, 'draft', day], { windowsHide: true });
+  let out = '', err = '';
+  child.stdout.on('data', d => out += d);
+  child.stderr.on('data', d => err += d);
+  child.on('close', code => resolve({ ok: code === 0, error: err.trim() }));
+  child.on('error', e => resolve({ ok: false, error: String(e) }));
+}));
+ipcMain.handle('set-active', async (_e, on) => {
+  if (MAC) await run('/bin/launchctl', on ? ['bootstrap', `gui/${process.getuid()}`, PLIST] : ['bootout', `gui/${process.getuid()}`, PLIST]);
+  else await run('schtasks', ['/Change', '/TN', 'WorkLog', on ? '/ENABLE' : '/DISABLE']);
+  await refreshTray();
+  return isActive();
+});
+ipcMain.handle('set-ai', (_e, on) => { saveConfig(c => { c.ai = !!on; }); return true; });
+ipcMain.handle('set-level', (_e, name, level) => {
+  if (!['off', 'names', 'code'].includes(level)) return false;
+  saveConfig(c => {
+    c.projects ||= {};
+    for (const k of Object.keys(c.projects)) if (k.toLowerCase() === name.toLowerCase()) delete c.projects[k];
+    c.projects[name] = level;
+  });
+  return true;
+});
+ipcMain.handle('set-key', async (_e, key) => {
+  key = String(key || '').trim();
+  if (!key) return { ok: false, error: 'Paste a key first.' };
+  if (MAC) {
+    const r = await run('/usr/bin/security', ['add-generic-password', '-U', '-s', 'worklog-anthropic', '-a', 'worklog', '-w', key]);
+    return { ok: r.ok, error: r.stderr.trim() };
+  }
+  fs.writeFileSync(KEY_FILE, key, { mode: 0o600 });
+  return { ok: true };
+});
+ipcMain.handle('remove-key', async () => {
+  try { fs.unlinkSync(KEY_FILE); } catch {}
+  if (MAC) await run('/usr/bin/security', ['delete-generic-password', '-s', 'worklog-anthropic']);
+  return true;
+});
+ipcMain.handle('open-folder', () => shell.openPath(OUT));
+ipcMain.handle('media', (_e, day) => media(day));
+ipcMain.handle('capture-now', () => captureNow());
+ipcMain.handle('toggle-pick', (_e, day, name) => {
+  const file = path.join(SHOTS, day, 'picks.json');
+  let picks = readJSON(file, []);
+  picks = picks.includes(name) ? picks.filter(p => p !== name) : [...picks, name];
+  fs.writeFileSync(file, JSON.stringify(picks, null, 1));
+  return picks.includes(name);
+});
+ipcMain.handle('delete-media', (_e, day, name) => {
+  try { shell.trashItem(path.join(SHOTS, day, path.basename(name))); } catch {}
+  return true;
+});
+ipcMain.handle('reveal-media', (_e, day, name) => shell.showItemInFolder(path.join(SHOTS, day, path.basename(name))));
+// Windows that can be filmed, for the Record clip button.
+ipcMain.handle('sources', async () => {
+  const sources = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 200 } });
+  return sources.map(s => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL() }));
+});
+ipcMain.handle('save-clip', (_e, bytes) => {
+  const file = path.join(dayFolder(), `${new Date().toTimeString().slice(0, 5).replace(':', '')} clip.webm`);
+  fs.writeFileSync(file, Buffer.from(bytes));
+  return path.basename(file);
+});

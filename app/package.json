@@ -1,0 +1,10 @@
+{
+  "name": "worklog-eye",
+  "productName": "Background Watcher",
+  "version": "1.0.0",
+  "description": "Your work log: what the watcher saw, daily drafts, project switches and AI spending.",
+  "main": "main.js",
+  "private": true,
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "33.2.1" }
+}
