@@ -1,6 +1,6 @@
 // Background Watcher: the eye in the menu bar (Mac) or tray (Windows).
 // Click it to open the window. The watcher itself is worklog.py, run every hour by launchd / Task Scheduler.
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, desktopCapturer, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, desktopCapturer, powerMonitor, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -148,7 +148,7 @@ app.whenReady().then(() => {
   tray.on('click', showWindow);
   tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate([
     { label: 'Open Background Watcher', click: showWindow },
-    { label: 'Check now', click: () => runNow() },
+    { label: 'Check now', click: () => runNow(true) },
     { type: 'separator' },
     { label: 'Quit the eye (the watcher keeps running)', click: () => { app.isQuitting = true; app.quit(); } },
   ])));
@@ -163,11 +163,25 @@ app.on('window-all-closed', e => e.preventDefault());
 app.on('activate', showWindow);
 if (!app.requestSingleInstanceLock()) app.quit(); else app.on('second-instance', showWindow);
 
-function runNow() {
+function runNow(notify = false) {
+  // Runs the watcher once. From the tray menu it says how it went in a notification, since no window is open.
   return new Promise(resolve => {
+    let err = '';
     const child = spawn(python(), [SCRIPT], { windowsHide: true });
-    child.on('close', code => { refreshTray(); resolve(code === 0); });
-    child.on('error', () => resolve(false));
+    child.stderr.on('data', d => { err += d; });
+    const done = ok => {
+      refreshTray();
+      if (notify && Notification.isSupported()) {
+        const last = err.trim().split('\n').pop() || '';
+        new Notification({
+          title: ok ? 'Background Watcher: checked' : 'Background Watcher: the check failed',
+          body: ok ? 'Today\'s log is updated. Open the window to see it.' : (last || 'Python could not be started.').slice(0, 180),
+        }).show();
+      }
+      resolve(ok);
+    };
+    child.on('close', code => done(code === 0));
+    child.on('error', () => done(false));
   });
 }
 

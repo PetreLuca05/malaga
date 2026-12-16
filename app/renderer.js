@@ -173,7 +173,7 @@ document.querySelectorAll('nav [data-view]').forEach(b => b.onclick = () => {
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; showDay(); });
 $('active').onchange = async e => { await W.setActive(e.target.checked); load(); };
 $('aiOn').onchange = async e => { await W.setAI(e.target.checked); load(); };
-$('runNow').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Checking…'; await W.runNow(); e.target.disabled = false; e.target.textContent = 'Check now'; load(); };
+$('runNow').onclick = async e => { const b = e.target; b.disabled = true; b.textContent = 'Checking…'; const ok = await W.runNow(); b.textContent = ok ? 'Checked ✓' : 'Check failed'; load(); setTimeout(() => { b.disabled = false; b.textContent = 'Check now'; }, 2500); };
 $('draftNow').onclick = async e => {
   e.target.disabled = true; e.target.textContent = 'Writing…';
   const r = await W.draft(day);
