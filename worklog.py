@@ -459,6 +459,155 @@ def backfill(conf, since, until=None, use_ai=False, max_ai=30, progress=print):
     return written
 
 
+# ---------- blog posts: one brief from everything that was logged ----------
+# Posts live in the Projects Vault under _Blog/, so every computer's watcher sees the same posts.
+# Daily drafts are copied to _Daily/ for the same reason.
+
+def call_claude(conf, key, prompt, max_tokens=4000, what=None):
+    body = json.dumps({"model": conf["model"], "max_tokens": max_tokens,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    request = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages", data=body, method="POST",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        data = json.loads(response.read())
+    log_spending(conf, what or dt.date.today(), data.get("model", conf["model"]), data.get("usage", {}))
+    return "".join(part.get("text", "") for part in data.get("content", [])).strip()
+
+
+def vault_dir():
+    sys.path.insert(0, str(HERE))
+    import vault
+    return vault.conf()[1]
+
+
+def share_drafts(conf):
+    """Copies this computer's daily drafts into the vault, so the other computers see them."""
+    folder = vault_dir() / "_Daily"
+    folder.mkdir(parents=True, exist_ok=True)
+    for draft in conf["out"].glob(f"*-{COMPUTER}-draft.md"):
+        target = folder / draft.name
+        if not target.exists() or target.stat().st_mtime < draft.stat().st_mtime:
+            target.write_bytes(draft.read_bytes())
+
+
+def gather(start, end):
+    """Everything logged between two dates: vault entries of every project (Claude Code, chats, notes,
+    the site, rebuilt days) and the daily drafts of every computer."""
+    v = vault_dir()
+    parts = []
+    for entry in sorted(v.glob("*/log/*.md")):
+        if entry.parent.parent.name.startswith("_"):
+            continue
+        try:
+            day = dt.date.fromisoformat(entry.name[:10])
+        except ValueError:
+            continue
+        if start <= day <= end:
+            parts.append(f"[{entry.parent.parent.name}] " + entry.read_text(encoding="utf-8").strip())
+    for draft in sorted((v / "_Daily").glob("*-draft.md")):
+        try:
+            day = dt.date.fromisoformat(draft.name[:10])
+        except ValueError:
+            continue
+        if start <= day <= end:
+            parts.append(f"[Daily draft {draft.name[:-9]}]\n" + draft.read_text(encoding="utf-8").strip())
+    return "\n\n---\n\n".join(parts)
+
+
+def front(meta, body):
+    head = "\n".join(f"{k}: {json.dumps(val, ensure_ascii=False)}" for k, val in meta.items())
+    return f"---\n{head}\n---\n\n{body.strip()}\n"
+
+
+def split_front(text):
+    if text.startswith("---\n") and "\n---\n" in text[4:]:
+        head, body = text[4:].split("\n---\n", 1)
+        meta = {}
+        for line in head.splitlines():
+            if ": " in line:
+                k, val = line.split(": ", 1)
+                try:
+                    meta[k] = json.loads(val)
+                except ValueError:
+                    meta[k] = val
+        return meta, body.strip()
+    return {}, text.strip()
+
+
+POST_RULES = (
+    "It goes on his business website (Lucra, PETRE LUCA S.R.L., he builds websites, apps and software) as a "
+    "blog post whose main job is to be found on Google and quoted by AI assistants. Rules: one H1-level idea in "
+    "the '## ' title (under 60 characters, the main keyword near the start); '### ' subheadings that say what each "
+    "part is about; short paragraphs; concrete, checkable facts (names of technologies, what changed, numbers "
+    "from the notes); no filler, no hype, nothing invented, nothing about clients' private data, no keys or "
+    "passwords; internal-link ideas as [text](#) only where natural. "
+)
+
+
+def make_post(conf, start, end, key=None):
+    key = key or api_key()
+    material = gather(start, end)
+    if not material:
+        raise SystemExit("Nothing was logged in that period.")
+    if len(material) > 120000:
+        material = material[-120000:]
+    period = f"{start:%d %B %Y} to {end:%d %B %Y}" if start != end else f"{start:%d %B %Y}"
+    if not key:
+        body = f"## What I built, {period}\n\n" + "\n\n".join(
+            l for l in material.splitlines() if l.startswith(("- ", "### ", "[")))[:8000]
+    else:
+        prompt = ("Below is everything logged about a developer's work from " + period + ": his coding sessions with "
+                  "Claude Code, his chats about his projects, notes, changes to his website and daily drafts. Write ONE "
+                  "blog post that tells what he built and decided in that period, grouped by project, most important first.\n\n"
+                  + POST_RULES + "\n\n" + style_rules(conf["style"]) + "\n\nThe notes:\n\n" + material)
+        body = call_claude(conf, key, prompt, 4000, end)
+    title = next((l[3:].strip() for l in body.splitlines() if l.startswith("## ")), f"What I built, {period}")
+    meta = {"title": title, "from": start.isoformat(), "until": end.isoformat(),
+            "created": dt.datetime.now().isoformat(timespec="minutes"), "computer": COMPUTER, "status": "draft"}
+    folder = vault_dir() / "_Blog"
+    folder.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "post"
+    path = folder / f"{end.isoformat()}-{slug}.md"
+    path.write_text(front(meta, body), encoding="utf-8")
+    return path
+
+
+def revise_post(conf, path, instruction, seo=False):
+    key = api_key()
+    if not key:
+        raise SystemExit("Add an Anthropic API key in the app first (AI and spending).")
+    meta, body = split_front(Path(path).read_text(encoding="utf-8"))
+    if seo:
+        instruction = ("Optimize this post for Google and AI search without changing any fact: a title under 60 "
+                       "characters with the main keyword first; an opening of 1-2 sentences that answers on its own; "
+                       "clear '### ' subheadings phrased the way people search; the keywords below used naturally where "
+                       "true; a 'Description:' line of at most 155 characters, 'Tags:' and 'Slug:' lines at the end; "
+                       "cut repetition. Keywords: " + (", ".join(conf["style"].get("keywords") or []) or "(none given)"))
+    prompt = ("Here is a blog post in Markdown. Change it as asked and return the whole post, nothing else.\n\n"
+              + POST_RULES + "\n\nWhat to change: " + instruction + "\n\nThe post:\n\n" + body)
+    new = call_claude(conf, key, prompt, 4000)
+    title = next((l[3:].strip() for l in new.splitlines() if l.startswith("## ")), meta.get("title", ""))
+    meta.update(title=title, edited=dt.datetime.now().isoformat(timespec="minutes"))
+    Path(path).write_text(front(meta, new), encoding="utf-8")
+    return path
+
+
+def weekly_post(conf):
+    """On Mondays, last week's post is drafted by itself (once, by whichever computer gets there first)."""
+    today = dt.date.today()
+    if today.weekday() != 0 or not conf.get("ai", True) or not conf.get("weekly_post", True) or not api_key():
+        return
+    start, end = today - dt.timedelta(days=7), today - dt.timedelta(days=1)
+    folder = vault_dir() / "_Blog"
+    if folder.exists() and any(p.name.startswith(end.isoformat()) for p in folder.glob("*.md")):
+        return
+    try:
+        make_post(conf, start, end)
+    except SystemExit:
+        pass
+
+
 def command(args):
     path = HERE / "worklog.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -484,6 +633,14 @@ def command(args):
         max_ai = int(args[args.index("--max") + 1]) if "--max" in args else 30
         backfill(conf, dt.date.fromisoformat(dates[0]), dt.date.fromisoformat(dates[1]) if len(dates) > 1 else None,
                  use_ai, max_ai, progress=lambda m: print(m, flush=True))
+    elif args[0] == "post" and len(args) >= 3:
+        # python3 worklog.py post 2026-12-08 2026-12-14
+        conf = settings()
+        print(make_post(conf, dt.date.fromisoformat(args[1]), dt.date.fromisoformat(args[2])))
+    elif args[0] in ("revise", "seo") and len(args) >= 2:
+        # python3 worklog.py revise <post file> "make it shorter"   |   python3 worklog.py seo <post file>
+        conf = settings()
+        print(revise_post(conf, args[1], " ".join(args[2:]), seo=args[0] == "seo"))
     elif args[0] == "levels":
         for name, value in sorted(projects.items(), key=lambda x: x[0].lower()):
             print(f"{name}: {value}")
@@ -501,6 +658,10 @@ if __name__ == "__main__":
         try:  # the Projects Vault: finish queued Claude Code entries, rebuild the logs, sync between computers
             import vault
             vault.process()
+            conf_now = settings()
+            share_drafts(conf_now)
+            vault.sync()           # first pull, so a post the other computer already wrote is not written twice
+            weekly_post(conf_now)
             vault.rebuild()
             vault.sync()
         except Exception as error:

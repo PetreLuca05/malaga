@@ -18,7 +18,8 @@
 </header>
 <div class="main">
   <nav>
-    <button data-view="days" class="on">Days</button>
+    <button data-view="posts" class="on">Posts</button>
+    <button data-view="days">Days</button>
     <button data-view="projects">Projects</button>
     <button data-view="ai">AI and spending</button>
     <button data-view="writing">Writing</button>
@@ -26,7 +27,39 @@
     <button id="openFolder" class="link">Open WorkLog folder</button>
   </nav>
 
-  <section id="days" class="view on">
+  <section id="posts" class="view on">
+    <div class="postHead">
+      <h2>Blog posts</h2>
+      <div class="row">
+        <label class="mini">From <input type="date" id="pFrom"></label>
+        <label class="mini">Until <input type="date" id="pUntil"></label>
+        <button id="pNew" class="primary">Write the post</button>
+        <button id="pSync" class="ghost" title="Get the newest entries and posts from your other computers">Sync now</button>
+      </div>
+      <p class="note">One post from everything logged in that period, on every computer: Claude Code sessions, chats about your projects, site changes, notes and daily drafts. Written by your Writing settings. Every Monday last week's post is drafted by itself.</p>
+      <p id="pMsg" class="note"></p>
+    </div>
+    <div class="postGrid">
+      <aside id="postList"></aside>
+      <article id="postEdit" class="off">
+        <div class="row ptools">
+          <div class="tabs"><button data-ptab="preview" class="on">Preview</button><button data-ptab="edit">Edit</button></div>
+          <button id="pSeo" class="ghost">Optimize for Google</button>
+          <button id="pCopyMd" class="ghost">Copy Markdown</button>
+          <button id="pCopyHtml" class="primary">Copy for the website</button>
+        </div>
+        <ul id="seoList" class="seo"></ul>
+        <div id="pPreview" class="md"></div>
+        <textarea id="pText" class="post" spellcheck="true" hidden></textarea>
+        <div class="composer">
+          <input type="text" id="pAsk" placeholder="Ask Claude to change it: shorter, more about Docvex, add a question about prices…">
+          <button id="pSend" class="primary">Send</button>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section id="days" class="view">
     <aside id="dayList"></aside>
     <article>
       <div class="dayHead">

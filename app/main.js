@@ -224,6 +224,50 @@ async function updateApp(notify = false) {
 }
 ipcMain.handle('update', () => updateApp(false));
 
+// ---------- blog posts (kept in the Projects Vault, so every computer sees them) ----------
+const VAULT_SCRIPT = path.join(HERE, 'vault.py');
+function vaultDir() {
+  const v = readJSON(CONFIG, {}).vault || path.join('~', 'Documents', 'Projects Vault');
+  return v.startsWith('~') ? path.join(os.homedir(), v.slice(1)) : v;
+}
+const BLOG = () => path.join(vaultDir(), '_Blog');
+const postFile = name => path.join(BLOG(), path.basename(String(name)));
+function py(args) {
+  return new Promise(resolve => {
+    let out = '', err = '';
+    const child = spawn(python(), args, { windowsHide: true });
+    child.stdout.on('data', d => out += d);
+    child.stderr.on('data', d => err += d);
+    child.on('close', code => resolve({ ok: code === 0, out: out.trim(), error: (err.trim().split('\n').pop() || '') }));
+    child.on('error', e => resolve({ ok: false, out: '', error: String(e) }));
+  });
+}
+ipcMain.handle('posts', () => {
+  let files = [];
+  try { files = fs.readdirSync(BLOG()).filter(f => f.endsWith('.md')).sort().reverse(); } catch {}
+  return files.map(f => {
+    const t = fs.readFileSync(postFile(f), 'utf8');
+    const m = t.match(/^title: (.*)$/m);
+    let title = f; try { title = m ? JSON.parse(m[1]) : f; } catch {}
+    return { name: f, title, day: f.slice(0, 10) };
+  });
+});
+ipcMain.handle('read-post', (_e, name) => { try { return fs.readFileSync(postFile(name), 'utf8'); } catch { return ''; } });
+ipcMain.handle('save-post', (_e, name, text) => { fs.writeFileSync(postFile(name), String(text)); return true; });
+ipcMain.handle('make-post', async (_e, from, until) => {
+  if (![from, until].every(d => /^\d{4}-\d{2}-\d{2}$/.test(d))) return { ok: false, error: 'Pick both dates.' };
+  await py([VAULT_SCRIPT, 'sync']);
+  const r = await py([SCRIPT, 'post', from, until]);
+  if (r.ok) py([VAULT_SCRIPT, 'sync']);
+  return { ok: r.ok, name: r.ok ? path.basename(r.out.split('\n').pop()) : '', error: r.error };
+});
+ipcMain.handle('revise-post', async (_e, name, ask, seo) => {
+  const r = await py(seo ? [SCRIPT, 'seo', postFile(name)] : [SCRIPT, 'revise', postFile(name), String(ask || '')]);
+  if (r.ok) py([VAULT_SCRIPT, 'sync']);
+  return r;
+});
+ipcMain.handle('sync-vault', () => py([VAULT_SCRIPT, 'sync']));
+
 // ---------- writing settings and backfill ----------
 const STYLE_DEFAULTS = {
   language: 'English', voice: 'first person, warm and plain, never boastful', audience: 'potential clients and other developers',

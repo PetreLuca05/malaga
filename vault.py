@@ -113,7 +113,7 @@ def rebuild(only=None):
     if not vault.exists():
         return
     rows = []
-    for proj in sorted(p for p in vault.iterdir() if p.is_dir() and not p.name.startswith(".")):
+    for proj in sorted(p for p in vault.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
         entries = sorted((proj / "log").glob("*.md"), reverse=True) if (proj / "log").exists() else []
         if only in (None, proj.name):
             text = f"# {proj.name}: log\n\nNewest first. Rebuilt automatically from the files in log/; edit README.md instead.\n\n"

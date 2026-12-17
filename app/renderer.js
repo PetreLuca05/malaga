@@ -249,3 +249,96 @@ $('bfRun').onclick = async e => {
   $('bfMsg').textContent = ok ? 'Done. The rebuilt days are in Days.' : 'It stopped: see the lines below.';
   load();
 };
+
+// ---------- Posts ----------
+let post = null, ptab = 'preview';
+const splitFront = t => { const m = t.match(/^---\n([\s\S]*?)\n---\n\n?/); return m ? [m[0], t.slice(m[0].length)] : ['', t]; };
+function seoCheck(body) {
+  const st = window._style || {};
+  const title = (body.match(/^## (.+)$/m) || [])[1] || '';
+  const desc = (body.match(/^Description:\s*(.+)$/mi) || [])[1] || '';
+  const words = body.replace(/^(Tags|Description|Slug):.*$/gmi, '').split(/\s+/).filter(Boolean).length;
+  const heads = (body.match(/^### /gm) || []).length;
+  const kws = (st.keywords || []).filter(k => body.toLowerCase().includes(k.toLowerCase()));
+  const items = [
+    [title && title.length <= 60, `Title ${title.length} characters${title.length > 60 ? ' (keep under 60)' : ''}`],
+    [desc && desc.length <= 155, desc ? `Description ${desc.length} characters` : 'No description line'],
+    [heads >= 2, `${heads} subheadings`],
+    [words >= 250, `${words} words`],
+    [/^Slug:/mi.test(body), /^Slug:/mi.test(body) ? 'Slug set' : 'No slug'],
+  ];
+  if ((st.keywords || []).length) items.push([kws.length > 0, `${kws.length} of ${st.keywords.length} keywords used`]);
+  $('seoList').innerHTML = items.map(([ok, t]) => `<li class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '•'} ${esc(t)}</li>`).join('');
+}
+function showPost(text) {
+  const body = splitFront(text)[1];
+  $('pText').value = body;
+  $('pPreview').innerHTML = md(body.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'));
+  seoCheck(body);
+}
+async function loadPosts(select) {
+  const list = await W.posts();
+  const box = $('postList'); box.innerHTML = '';
+  if (!list.length) box.innerHTML = '<p class="empty">No posts yet. Pick a period and press Write the post.</p>';
+  for (const p of list) {
+    const b = document.createElement('button');
+    b.innerHTML = `${esc(p.title)}<small>${esc(p.day)}</small>`;
+    b.dataset.name = p.name;
+    b.className = p.name === (select || post) ? 'on' : '';
+    b.onclick = () => openPost(p.name);
+    box.append(b);
+  }
+  if (select) openPost(select);
+}
+async function openPost(name) {
+  if (post && post !== name && ptab === 'edit') await savePost();
+  post = name;
+  [...$('postList').children].forEach(b => b.classList.toggle('on', b.dataset.name === name));
+  $('postEdit').classList.remove('off');
+  showPost(await W.readPost(name));
+}
+async function savePost() {
+  if (!post) return;
+  const [head] = splitFront(await W.readPost(post));
+  await W.savePost(post, head + $('pText').value);
+  showPost(head + $('pText').value);
+}
+function busy(on, msg) { ['pNew', 'pSend', 'pSeo'].forEach(id => $(id).disabled = on); $('pMsg').textContent = msg || ''; }
+document.querySelectorAll('[data-ptab]').forEach(b => b.onclick = async () => {
+  if (ptab === 'edit') await savePost();
+  ptab = b.dataset.ptab;
+  document.querySelectorAll('[data-ptab]').forEach(x => x.classList.toggle('on', x === b));
+  $('pText').hidden = ptab !== 'edit'; $('pPreview').hidden = ptab === 'edit';
+});
+$('pText').addEventListener('change', savePost);
+$('pNew').onclick = async () => {
+  busy(true, 'Gathering everything from that period and writing the post… (up to a minute)');
+  const r = await W.makePost($('pFrom').value, $('pUntil').value);
+  busy(false, r.ok ? 'Written. Read it, ask for changes below, then copy it.' : 'Could not write it: ' + r.error);
+  if (r.ok) loadPosts(r.name);
+};
+$('pSend').onclick = async () => {
+  const ask = $('pAsk').value.trim(); if (!ask || !post) return;
+  await savePost(); busy(true, 'Claude is changing it…');
+  const r = await W.revisePost(post, ask, false);
+  busy(false, r.ok ? 'Changed.' : 'Could not change it: ' + r.error);
+  if (r.ok) { $('pAsk').value = ''; showPost(await W.readPost(post)); loadPosts(); }
+};
+$('pAsk').addEventListener('keydown', e => { if (e.key === 'Enter') $('pSend').click(); });
+$('pSeo').onclick = async () => {
+  if (!post) return; await savePost(); busy(true, 'Optimizing for Google and AI search…');
+  const r = await W.revisePost(post, '', true);
+  busy(false, r.ok ? 'Optimized. The checks above show where it stands.' : 'Could not optimize it: ' + r.error);
+  if (r.ok) showPost(await W.readPost(post));
+};
+$('pCopyMd').onclick = async () => { await navigator.clipboard.writeText($('pText').value); $('pMsg').textContent = 'Markdown copied.'; };
+$('pCopyHtml').onclick = async () => {
+  const body = $('pText').value.replace(/^(Tags|Description|Slug|Hours with activity):.*$/gmi, '').trim();
+  const html = md(body).replace(/<h2>/g, '<h1>').replace(/<\/h2>/g, '</h1>').replace(/<h3>/g, '<h2>').replace(/<\/h3>/g, '</h2>');
+  await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([body], { type: 'text/plain' }) })]);
+  $('pMsg').textContent = 'Copied for the website: paste it into your page editor. The description, tags and slug lines stay in Markdown.';
+};
+$('pSync').onclick = async () => { busy(true, 'Syncing with your other computers…'); const r = await W.syncVault(); busy(false, r.ok ? 'Synced.' : 'Sync failed: ' + r.error); loadPosts(); };
+(() => { const d = new Date(); $('pUntil').value = d.toLocaleDateString('sv'); d.setDate(d.getDate() - 6); $('pFrom').value = d.toLocaleDateString('sv'); })();
+W.getStyle().then(st => { window._style = st; });
+loadPosts();
