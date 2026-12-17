@@ -224,6 +224,35 @@ async function updateApp(notify = false) {
 }
 ipcMain.handle('update', () => updateApp(false));
 
+// ---------- writing settings and backfill ----------
+const STYLE_DEFAULTS = {
+  language: 'English', voice: 'first person, warm and plain, never boastful', audience: 'potential clients and other developers',
+  length_words: 350, title: 'catchy', answer_first: true, sections: ['What I did', 'Under the hood'], keywords: [],
+  faq: false, tags: true, meta_description: true, slug: true, extra: '',
+};
+ipcMain.handle('get-style', () => ({ ...STYLE_DEFAULTS, ...(readJSON(CONFIG, {}).style || {}) }));
+ipcMain.handle('set-style', (_e, style) => {
+  if (style === null) { saveConfig(c => { delete c.style; }); return { ...STYLE_DEFAULTS }; }
+  const clean = {};
+  for (const k of Object.keys(STYLE_DEFAULTS)) if (k in style) clean[k] = style[k];
+  saveConfig(c => { c.style = { ...(c.style || {}), ...clean }; });
+  return true;
+});
+let backfilling = false;
+ipcMain.handle('backfill', (e, { from, until, ai, max }) => new Promise(resolve => {
+  if (backfilling || !/^\d{4}-\d{2}-\d{2}$/.test(from)) return resolve(false);
+  backfilling = true;
+  const args = [SCRIPT, 'backfill', from];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(until || '')) args.push(until);
+  if (ai) args.push('--ai', '--max', String(Math.max(1, Math.min(500, parseInt(max, 10) || 30))));
+  const child = spawn(python(), args, { windowsHide: true });
+  const send = d => String(d).split('\n').filter(Boolean).forEach(l => e.sender.send('backfill-progress', l));
+  child.stdout.on('data', send);
+  child.stderr.on('data', send);
+  child.on('close', code => { backfilling = false; resolve(code === 0); });
+  child.on('error', err => { backfilling = false; send(String(err)); resolve(false); });
+}));
+
 // ---------- automatic shots and clips ----------
 // Every 20 seconds, while you are at the computer and the watcher is on, it looks at the front-most
 // window that shows your code or your work (an editor, a terminal, the Claude app, a preview of your

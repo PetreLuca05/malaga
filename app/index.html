@@ -21,6 +21,8 @@
     <button data-view="days" class="on">Days</button>
     <button data-view="projects">Projects</button>
     <button data-view="ai">AI and spending</button>
+    <button data-view="writing">Writing</button>
+    <button data-view="history">Backfill history</button>
     <button id="openFolder" class="link">Open WorkLog folder</button>
   </nav>
 
@@ -60,6 +62,38 @@
     <h2>Spending history</h2>
     <div class="totals"><div><span>This month</span><b id="month">$0.00</b></div><div><span>All time</span><b id="total">$0.00</b></div><div><span>Drafts written</span><b id="count">0</b></div></div>
     <div id="spending" class="list"></div>
+  </section>
+  <section id="writing" class="view">
+    <h2>How your build logs are written</h2>
+    <p class="note">Every draft Claude writes follows these settings, so your posts read the same way and are easy for Google and AI assistants to find and quote. Saved as you change them; used from the next draft.</p>
+    <div class="card form">
+      <label>Language<select id="st_language"><option>English</option><option>Romanian</option><option>English and Romanian</option></select></label>
+      <label>Title<select id="st_title"><option value="catchy">Catchy</option><option value="descriptive">Descriptive</option><option value="keyword-first">Keyword first</option></select></label>
+      <label>Length, in words<input type="number" id="st_length_words" min="100" max="1500" step="50"></label>
+      <label>Voice<input type="text" id="st_voice"></label>
+      <label>Written for<input type="text" id="st_audience"></label>
+      <label>Sections, one per line<textarea id="st_sections" rows="3"></textarea></label>
+      <label>Keywords, one per line<textarea id="st_keywords" rows="3" placeholder="aplicatii web Bucuresti&#10;Electron app"></textarea></label>
+      <label class="check"><input type="checkbox" id="st_answer_first"> Open with a 1–2 sentence answer (what AI search quotes)</label>
+      <label class="check"><input type="checkbox" id="st_faq"> End with 2–3 questions and answers</label>
+      <label class="check"><input type="checkbox" id="st_tags"> Tags line</label>
+      <label class="check"><input type="checkbox" id="st_meta_description"> Meta description (155 characters)</label>
+      <label class="check"><input type="checkbox" id="st_slug"> URL slug</label>
+      <label>Your own instructions<textarea id="st_extra" rows="3" placeholder="e.g. mention Lucra once at the end"></textarea></label>
+      <div class="row"><button id="stReset" class="ghost">Back to the defaults</button><span id="stMsg" class="note"></span></div>
+    </div>
+  </section>
+
+  <section id="history" class="view">
+    <h2>Backfill history</h2>
+    <p class="note">Rebuilds the days before Background Watcher, from your git history (every commit, with its date) and file dates (the last time each file changed). Each rebuilt day gets a draft and a Projects Vault entry, both marked as rebuilt. Days that already have a draft are left alone.</p>
+    <div class="card form">
+      <label>From<input type="date" id="bfFrom"></label>
+      <label>Until<input type="date" id="bfUntil"></label>
+      <label class="check"><input type="checkbox" id="bfAI"> Let Claude write the drafts (about $0.02 a day, at most <input type="number" id="bfMax" value="30" min="1" max="500" class="tiny"> days); off: free plain summaries</label>
+      <div class="row"><button id="bfRun" class="primary">Rebuild these days</button><span id="bfMsg" class="note"></span></div>
+    </div>
+    <pre id="bfLog" class="log"></pre>
   </section>
 </div>
 <script src="renderer.js"></script>

@@ -54,6 +54,22 @@ DEFAULTS = {
     "max_code_per_hour": 20000,
     "max_code_per_day": 60000,
     "max_files_per_project": 25,
+    # How every draft is written. Tuned for Google and AI search; change any of it in the app (Writing).
+    "style": {
+        "language": "English",            # or "Romanian", or "English and Romanian"
+        "voice": "first person, warm and plain, never boastful",
+        "audience": "potential clients and other developers",
+        "length_words": 350,               # body length, roughly
+        "title": "catchy",                 # catchy | descriptive | keyword-first
+        "answer_first": True,              # open with 1-2 sentences saying what was built and why (what AI search quotes)
+        "sections": ["What I did", "Under the hood"],
+        "keywords": [],                    # phrases to use where they are true, e.g. "aplicatii web Bucuresti"
+        "faq": False,                      # end with 2-3 short questions and answers
+        "tags": True,                      # a line of 3-6 topic tags
+        "meta_description": True,          # one line of at most 155 characters, for the page's description
+        "slug": True,                      # a short URL slug
+        "extra": "",                       # your own instructions, added last
+    },
 }
 
 COMPUTER = socket.gethostname().split(".")[0]
@@ -64,6 +80,7 @@ def settings():
     data = dict(DEFAULTS)
     if path.exists():
         data.update(json.loads(path.read_text(encoding="utf-8")))
+    data["style"] = {**DEFAULTS["style"], **(data.get("style") or {})}
     data["roots"] = [Path(os.path.expanduser(r)) for r in data["roots"]]
     data["out"] = Path(os.path.expanduser(data["out"]))
     return data
@@ -292,13 +309,9 @@ def ask_claude(conf, key, day, facts):
     prompt = (
         "These are hourly notes from a developer's computer for one day: which projects changed, the names "
         "of some changed files, the hours they were active, commit messages, and for some projects the code "
-        "changes themselves (diffs). Write his work log for that day in English, first person, as Markdown:\n"
-        "1. A catchy title on the first line, starting with '## ', true to what was done.\n"
-        "2. 'What I did': a short paragraph in plain language anyone could follow, no jargon.\n"
-        "3. 'Under the hood': per project, the technical side: what was built or changed, how it works, "
-        "notable decisions, languages and frameworks. Use the diffs where given; where there are only file "
-        "names, say 'probably' when guessing.\n"
-        "4. A last line 'Hours with activity: N'.\n"
+        "changes themselves (diffs). Write his build log for that day as Markdown.\n\n"
+        + style_rules(conf["style"]) +
+        "\nUse the diffs where given; where there are only file names, say 'probably' when guessing. "
         "Never quote keys, passwords, personal data or client names found in code. Do not invent results.\n\n"
         f"Day: {day.isoformat()}\n\n{json.dumps(facts, ensure_ascii=False, indent=1)}"
     )
@@ -314,6 +327,42 @@ def ask_claude(conf, key, day, facts):
     return "".join(part.get("text", "") for part in data.get("content", []))
 
 
+def style_rules(st):
+    """The writing settings, turned into instructions. One place, so every draft is written the same way."""
+    titles = {"catchy": "a catchy title that stays true to what was done",
+              "descriptive": "a plain, descriptive title saying exactly what was built",
+              "keyword-first": "a title that starts with the main keyword, then what was built"}
+    rules = [f"Language: {st['language']}. Voice: {st['voice']}. Written for {st['audience']}.",
+             f"1. First line: '## ' and {titles.get(st['title'], titles['catchy'])}."]
+    n = 2
+    if st.get("answer_first"):
+        rules.append(f"{n}. Then 1-2 sentences that answer on their own: what was built or fixed, for whom, and why it matters. "
+                     "Search engines and AI assistants quote this part, so make it self-contained and specific.")
+        n += 1
+    for sec in st.get("sections") or []:
+        rules.append(f"{n}. A section '### {sec}'.")
+        n += 1
+    rules.append(f"Body about {int(st.get('length_words') or 350)} words in total. Short paragraphs, concrete names "
+                 "of languages, frameworks and tools, real numbers where the notes give them.")
+    if st.get("keywords"):
+        rules.append("Where they are true, use these phrases naturally, at most once each: " + ", ".join(st["keywords"]) + ".")
+    if st.get("faq"):
+        rules.append("End with '### Questions' and 2-3 short questions a client might search for, each answered in 1-2 sentences.")
+    meta = []
+    if st.get("tags"):
+        meta.append("'Tags: ' and 3-6 topic tags")
+    if st.get("meta_description"):
+        meta.append("'Description: ' and one sentence of at most 155 characters")
+    if st.get("slug"):
+        meta.append("'Slug: ' and a short lowercase URL slug")
+    if meta:
+        rules.append("Last, each on its own line: " + "; ".join(meta) + ".")
+    rules.append("Then a line 'Hours with activity: N'.")
+    if st.get("extra"):
+        rules.append("Also: " + st["extra"])
+    return "\n".join(rules) + "\n"
+
+
 def log_spending(conf, day, model, usage):
     """One line per Claude call in ~/WorkLog/spending.jsonl: tokens and what they cost."""
     tokens_in, tokens_out = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
@@ -323,6 +372,91 @@ def log_spending(conf, day, model, usage):
             "model": model, "input_tokens": tokens_in, "output_tokens": tokens_out, "cost_usd": round(cost, 5)}
     with (conf["out"] / "spending.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(line) + "\n")
+
+
+# ---------- backfill: rebuild past days ----------
+
+def backfill(conf, since, until=None, use_ai=False, max_ai=30, progress=print):
+    """Rebuilds days before the watcher existed, from git history (every commit, with its date) and
+    from file dates (the last time each file changed). Writes a draft for each day that has none,
+    marked as rebuilt, and one Projects Vault entry per project and day. Never overwrites."""
+    until = until or dt.date.today()
+    start = dt.datetime.combine(since, dt.time()).timestamp()
+    skip = set(conf["skip"])
+    progress(f"Looking for projects in {len(conf['roots'])} folders...")
+    days = {}   # day -> project name -> {"path", "commits", "files"}
+
+    def slot(day, project):
+        return days.setdefault(day, {}).setdefault(project.name, {"path": str(project), "commits": [], "files": set()})
+
+    projects, repos = scan(conf, start)
+    for repo in sorted(repos):
+        if level(conf, repo) == "off":
+            continue
+        log = git(repo, "log", f"--since={since.isoformat()}", f"--until={until.isoformat()} 23:59", "--no-merges",
+                  "--date=short", "--format=@@%ad|%h|%s", "--name-only")
+        day = None
+        for line in log.splitlines():
+            if line.startswith("@@"):
+                d, h, subject = (line[2:].split("|", 2) + ["", ""])[:3]
+                day = dt.date.fromisoformat(d)
+                slot(day, repo)["commits"].append(f"{h} {subject}")
+            elif line.strip() and day:
+                slot(day, repo)["files"].add(line.strip())
+    for project, files in projects.items():
+        if level(conf, project) == "off":
+            continue
+        for mtime, path in files:
+            day = dt.date.fromtimestamp(mtime)
+            if since <= day <= until:
+                try:
+                    slot(day, project)["files"].add(str(path.relative_to(project)))
+                except ValueError:
+                    pass
+    progress(f"Found activity on {len(days)} days.")
+    sys.path.insert(0, str(HERE))
+    try:
+        import vault
+    except Exception:
+        vault = None
+    key = api_key() if use_ai else ""
+    written = ai_used = 0
+    for day in sorted(days):
+        facts = {}
+        for name, d in sorted(days[day].items(), key=lambda x: -len(x[1]["files"])):
+            facts[name] = {"files_changed": len(d["files"]), "commits": d["commits"],
+                           "some_files": sorted(d["files"])[:40], "active_hours": []}
+            if vault:
+                _, _, vmap = vault.conf()
+                vname = vault.project_for(d["path"], vmap) or name
+                tag = name[:12].replace(" ", "-")
+                entry_dir = vault.conf()[1] / vname / "log"
+                if not (entry_dir.exists() and list(entry_dir.glob(f"{day.isoformat()}-*-backfill-{tag}.md"))):
+                    lines = [f"- Rebuilt from git history and file dates, not logged live."]
+                    lines += [f"- Commit: {c.split(' ', 1)[-1]}" for c in d["commits"][:10]]
+                    if d["files"]:
+                        lines.append(f"- {len(d['files'])} files changed, e.g. " + ", ".join(Path(f).name for f in sorted(d["files"])[:8]))
+                    vault.write_entry(vname, "backfill", "\n".join(lines),
+                                      when=dt.datetime.combine(day, dt.time(23, 0)), tag=tag, rebuild=False)
+        draft = conf["out"] / f"{day.isoformat()}-{COMPUTER}-draft.md"
+        if draft.exists():
+            continue
+        title = f"# What I worked on, {day:%A %d %B %Y} (rebuilt from git history)\n\n"
+        note = "_Rebuilt later from commits and file dates, not logged live, so hours are unknown._\n\n"
+        body = plain(facts, [])
+        if key and ai_used < max_ai and any(f["commits"] for f in facts.values()):
+            try:
+                body = ask_claude(conf, key, day, facts)
+                ai_used += 1
+            except Exception as error:
+                note += f"_(Claude could not write this one: {error}.)_\n\n"
+        draft.write_text(title + note + body + "\n", encoding="utf-8")
+        written += 1
+        progress(f"{day.isoformat()}: {', '.join(facts)}")
+    if vault:
+        vault.rebuild()
+    progress(f"Done: {written} days rebuilt" + (f", {ai_used} written by Claude." if ai_used else "."))
+    return written
 
 
 def command(args):
@@ -341,6 +475,15 @@ def command(args):
         path = conf["out"] / f"{day.isoformat()}-{COMPUTER}-draft.md"
         path.write_text(write_draft(conf, day), encoding="utf-8")
         print(path)
+    elif args[0] == "backfill" and len(args) >= 2:
+        # python3 worklog.py backfill 2025-01-01 [2025-06-30] [--ai] [--max 30]
+        conf = settings()
+        conf["out"].mkdir(parents=True, exist_ok=True)
+        dates = [a for a in args[1:] if a[:1].isdigit() and "-" in a]
+        use_ai = "--ai" in args
+        max_ai = int(args[args.index("--max") + 1]) if "--max" in args else 30
+        backfill(conf, dt.date.fromisoformat(dates[0]), dt.date.fromisoformat(dates[1]) if len(dates) > 1 else None,
+                 use_ai, max_ai, progress=lambda m: print(m, flush=True))
     elif args[0] == "levels":
         for name, value in sorted(projects.items(), key=lambda x: x[0].lower()):
             print(f"{name}: {value}")

@@ -52,7 +52,7 @@ PROJECTS = {
 }
 SOURCES = {"cli": "Claude Code (terminal)", "claude-vscode": "Claude Code (VS Code)",
            "claude-desktop": "Claude Code (desktop app)", "sdk-cli": "Claude Code", "chat": "Claude chat",
-           "note": "Note", "watcher": "Background Watcher"}
+           "note": "Note", "watcher": "Background Watcher", "backfill": "Rebuilt from git history"}
 EVERY_SECONDS = 30 * 60
 
 
@@ -91,7 +91,7 @@ def project_for(path, projects):
 
 # ---------- entries ----------
 
-def write_entry(project, source, text, when=None, tag=""):
+def write_entry(project, source, text, when=None, tag="", rebuild=True):
     _, vault, _ = conf()
     when = when or dt.datetime.now()
     folder = vault / project / "log"
@@ -102,7 +102,8 @@ def write_entry(project, source, text, when=None, tag=""):
     name = f"{when:%Y-%m-%d-%H%M}-{COMPUTER}-{source}{('-' + tag) if tag else ''}.md"
     body = f"### {when:%Y-%m-%d %H:%M} · {SOURCES.get(source, 'Claude Code')} · {COMPUTER}\n\n{redact(text).strip()}\n"
     (folder / name).write_text(body, encoding="utf-8")
-    rebuild(project)
+    if rebuild:
+        globals()["rebuild"](project)
     return folder / name
 
 

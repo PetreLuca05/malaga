@@ -84,3 +84,12 @@ input[type=password]{flex:1;background:var(--bg);border:1px solid var(--line);co
 .switch input:checked+span{background:var(--accent)}
 .switch input:checked+span:before{transform:translateX(16px)}
 .switch.big{width:46px;height:26px}.switch.big span:before{width:20px;height:20px}.switch.big input:checked+span:before{transform:translateX(20px)}
+
+.form label{display:flex;flex-direction:column;gap:5px;margin:0 0 12px;font-size:13px;color:var(--muted,#9a9a9a)}
+.form label.check{flex-direction:row;align-items:center;gap:8px;color:var(--text)}
+.form input[type=text],.form input[type=number],.form input[type=date],.form select,.form textarea{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 10px;font:inherit}
+.form textarea{resize:vertical}
+.form input.tiny{width:64px;padding:3px 6px}
+pre.log{max-width:640px;max-height:260px;overflow:auto;background:var(--panel);border-radius:12px;padding:12px 14px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap}
+pre.log:empty{display:none}
+#writing,#history{overflow-y:auto}

@@ -214,3 +214,38 @@ W.onAutoClip(async ({ id, seconds, name }) => {
     setTimeout(() => rec.state === 'recording' && rec.stop(), Math.min(15, Math.max(3, seconds)) * 1000);
   } catch {}
 });
+
+// Writing settings: one form, saved on every change.
+const ST_TEXT = ['language', 'title', 'voice', 'audience', 'extra'], ST_BOOL = ['answer_first', 'faq', 'tags', 'meta_description', 'slug'];
+async function loadStyle() {
+  const st = await W.getStyle();
+  for (const k of ST_TEXT) $('st_' + k).value = st[k] || '';
+  $('st_length_words').value = st.length_words;
+  $('st_sections').value = (st.sections || []).join('\n');
+  $('st_keywords').value = (st.keywords || []).join('\n');
+  for (const k of ST_BOOL) $('st_' + k).checked = !!st[k];
+}
+async function saveStyle() {
+  const st = {};
+  for (const k of ST_TEXT) st[k] = $('st_' + k).value.trim();
+  st.length_words = Math.max(100, Math.min(1500, parseInt($('st_length_words').value, 10) || 350));
+  st.sections = $('st_sections').value.split('\n').map(x => x.trim()).filter(Boolean);
+  st.keywords = $('st_keywords').value.split('\n').map(x => x.trim()).filter(Boolean);
+  for (const k of ST_BOOL) st[k] = $('st_' + k).checked;
+  await W.setStyle(st);
+  $('stMsg').textContent = 'Saved.'; setTimeout(() => { $('stMsg').textContent = ''; }, 1500);
+}
+document.querySelectorAll('#writing input, #writing select, #writing textarea').forEach(el => el.addEventListener('change', saveStyle));
+$('stReset').onclick = async () => { await W.setStyle(null); await loadStyle(); $('stMsg').textContent = 'Back to the defaults.'; };
+loadStyle();
+
+// Backfill history
+(() => { const d = new Date(); $('bfUntil').value = d.toLocaleDateString('sv'); d.setFullYear(d.getFullYear() - 1); $('bfFrom').value = d.toLocaleDateString('sv'); })();
+W.onBackfill(line => { const l = $('bfLog'); l.textContent += line + '\n'; l.scrollTop = l.scrollHeight; });
+$('bfRun').onclick = async e => {
+  const b = e.target; b.disabled = true; b.textContent = 'Rebuilding…'; $('bfLog').textContent = ''; $('bfMsg').textContent = '';
+  const ok = await W.backfill({ from: $('bfFrom').value, until: $('bfUntil').value, ai: $('bfAI').checked, max: $('bfMax').value });
+  b.disabled = false; b.textContent = 'Rebuild these days';
+  $('bfMsg').textContent = ok ? 'Done. The rebuilt days are in Days.' : 'It stopped: see the lines below.';
+  load();
+};
