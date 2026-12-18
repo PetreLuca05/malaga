@@ -1,44 +1,42 @@
-# Work log
+# Malaga
 
-Notes every hour which projects you touched, and drafts what you worked on each day.
-No input after the one-time install. Days without commits are logged too, because it
-watches changed files, not commits.
+A small app that runs in the background, with a purple icon in the menu bar (Mac) or tray (Windows).
+Open its window from the icon ("Open Malaga"): the overlay switch, Read screen with the latest
+text and everything read earlier, the shortcuts, setup (API key, Screen Recording) and Update.
+Closing the window keeps it running; at login it starts in the menu bar without the window.
 
-- `~/WorkLog/<day>-<computer>.md`: what changed each hour, per project (files, branch,
-  commits, lines not committed yet).
-- `~/WorkLog/<day>-<computer>-draft.md`: written once the day is over: a catchy title,
-  what you did in plain words, then "Under the hood" with the technical side. Claude writes
-  it with an Anthropic API key; without one you get a plain summary. A day with nothing
-  gets a draft that says so.
+- **Overlay**: a red frame and a "Watching" label on every display. Clicks go through it,
+  and screenshots and screen recordings leave it out.
+- **Screen OCR**: photographs the display under the mouse, has Claude read the text on it,
+  and shows the text in a card in the bottom-left corner. "Copy last screen text" in the
+  icon's menu puts it on the clipboard.
+- **Shortcuts**, from any app:
 
-## What Claude may see, per project
+  | | Mac | Windows |
+  |---|---|---|
+  | Show overlay | ⌃⌥⌘W | Ctrl+Alt+Shift+W |
+  | Hide overlay | ⌃⌥⌘H | Ctrl+Alt+Shift+H |
+  | Read the screen (OCR) | ⌃⌥⌘O | Ctrl+Alt+Shift+O |
 
-Each project folder has a level:
+- **Update**: the Update button (or "Update to the newest version" in the icon's menu) gets the newest version
+  from GitHub (PetreLuca05/malaga) and restarts. Needs git.
 
-- `off`: not logged at all
-- `names`: file names, line counts and commit messages only. Every project not listed.
-- `code`: also the code changes. Secret files (.env, keys, certificates, .xcconfig) are
-  left out, and anything that looks like a key or password is blanked.
+## API key for OCR
 
-    python3 ~/Documents/"Background Watcher"/worklog.py set TapLedger code
-    python3 ~/Documents/"Background Watcher"/worklog.py set Docvex off
-    python3 ~/Documents/"Background Watcher"/worklog.py levels
-
-The levels live in `worklog.json` under "projects"; you can also edit them there. Changes
-count from the next hourly run.
-
-Folders watched are in `worklog.json` (missing ones are skipped). Build and cache folders
-such as node_modules, DerivedData and build are ignored.
+Copy `.env.example` to `.env` and put your Anthropic API key after `ANTHROPIC_API_KEY=`.
+`.env` is never committed.
 
 ## Mac
 
-    bash ~/Documents/"Background Watcher"/install-mac.sh
+    bash install-mac.sh
 
-Then give python3 Full Disk Access as the installer says, or it cannot see Documents.
-To stop: `bash ~/Documents/"Background Watcher"/uninstall-mac.sh`.
+Then allow Malaga under System Settings › Privacy & Security › Screen Recording.
+To remove it: `bash uninstall-mac.sh`.
 
 ## Windows
 
-Copy this folder to the PC (for example to `C:\Users\<you>\worklog`), then in PowerShell:
-
     powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+
+## Run without installing
+
+    cd app && npm install && npm start

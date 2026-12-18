@@ -1,7 +1,5 @@
-__pycache__/
-*.pyc
 node_modules/
-app/windows-helper
 .DS_Store
-*.command
 .env
+*.command
+__pycache__/

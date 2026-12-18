@@ -1,6 +1,6 @@
 // Screen OCR: sends one screenshot to Claude and gets back the text on it.
-// The key comes from the .env file in the Background Watcher folder (either a bare key or ANTHROPIC_API_KEY=...),
-// then the same places worklog.py looks: the environment, ~/.worklog-anthropic-key, the macOS keychain.
+// The key comes from the .env file in the Malaga folder (either a bare key or ANTHROPIC_API_KEY=...),
+// then the environment, ~/.worklog-anthropic-key, and the macOS keychain (service worklog-anthropic).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -8,8 +8,6 @@ const { execFileSync } = require('child_process');
 
 const HERE = path.resolve(__dirname, '..');
 const MODEL = 'claude-opus-5-5';
-const PRICE = [4, 20];                                   // US dollars per million tokens, input and output
-const SPENDING = path.join(os.homedir(), 'WorkLog', 'spending.jsonl');
 
 const PROMPT = `Transcribe all the readable text in this screenshot.
 Keep the reading order and line breaks; keep code exactly as written, with its indentation.
@@ -29,31 +27,34 @@ function keyFromEnvFile() {
   return '';
 }
 
-function apiKey() {
+// The key and where it was found: '.env file', 'environment', 'key file', 'Keychain', or '' when there is none.
+function findKey() {
   const fromEnvFile = keyFromEnvFile();
-  if (fromEnvFile) return fromEnvFile;
-  if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY.trim();
-  try { return fs.readFileSync(path.join(os.homedir(), '.worklog-anthropic-key'), 'utf8').trim(); } catch {}
+  if (fromEnvFile) return { key: fromEnvFile, source: '.env file' };
+  if (process.env.ANTHROPIC_API_KEY) return { key: process.env.ANTHROPIC_API_KEY.trim(), source: 'environment' };
+  try { return { key: fs.readFileSync(path.join(os.homedir(), '.worklog-anthropic-key'), 'utf8').trim(), source: 'key file' }; } catch {}
   if (process.platform === 'darwin') {
-    try { return execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'worklog-anthropic', '-w'], { encoding: 'utf8' }).trim(); } catch {}
+    try { return { key: execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'worklog-anthropic', '-w'], { encoding: 'utf8' }).trim(), source: 'Keychain' }; } catch {}
   }
-  return '';
+  return { key: '', source: '' };
 }
+const apiKey = () => findKey().key;
+const keySource = () => findKey().source;
 
-function logSpending(model, usage = {}) {
-  const tokensIn = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
-  const tokensOut = usage.output_tokens || 0;
-  const line = {
-    time: new Date().toLocaleString('sv').replace(' ', 'T'), day: new Date().toLocaleDateString('sv'), computer: os.hostname().split('.')[0],
-    model, input_tokens: tokensIn, output_tokens: tokensOut, cost_usd: +(tokensIn * PRICE[0] / 1e6 + tokensOut * PRICE[1] / 1e6).toFixed(5), what: 'ocr',
-  };
-  try { fs.mkdirSync(path.dirname(SPENDING), { recursive: true }); fs.appendFileSync(SPENDING, JSON.stringify(line) + '\n'); } catch {}
+// Puts the key in the .env file (which git never commits), keeping any other lines in it.
+function saveKey(key) {
+  const file = path.join(HERE, '.env');
+  let lines = [];
+  try { lines = fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch {}
+  lines = lines.filter(l => l.trim() && !/^(?:export\s+)?ANTHROPIC_API_KEY\s*=/.test(l.trim()) && !/^sk-ant-\S+$/.test(l.trim()));
+  if (key) lines.push(`ANTHROPIC_API_KEY=${key}`);
+  fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
 }
 
 // jpeg: a Buffer with JPEG bytes. Resolves to the text; rejects with an Error whose message is fit to show.
 async function ocr(jpeg) {
   const key = apiKey();
-  if (!key) throw new Error('No Anthropic API key. Put it in the .env file in the Background Watcher folder.');
+  if (!key) throw new Error('No Anthropic API key. Put it in the .env file in the malaga folder.');
   let res;
   try {
     res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -86,10 +87,9 @@ async function ocr(jpeg) {
     if (res.status === 429) throw new Error('Rate limited by Anthropic. Try again in a moment.');
     throw new Error(`Claude API error ${res.status}: ${msg}`);
   }
-  logSpending(data.model || MODEL, data.usage);
   if (data.stop_reason === 'refusal') throw new Error('Claude declined to read this screen.');
   const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
   return data.stop_reason === 'max_tokens' ? text + '\n…(cut off)' : text || '(no text found)';
 }
 
-module.exports = { ocr };
+module.exports = { ocr, keySource, saveKey };

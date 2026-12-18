@@ -1,8 +1,8 @@
 {
-  "name": "worklog-eye",
-  "productName": "Background Watcher",
+  "name": "malaga",
+  "productName": "Malaga",
   "version": "1.0.0",
-  "description": "Your work log: what the watcher saw, daily drafts, project switches and AI spending.",
+  "description": "Runs in the background: a screen overlay, global shortcuts and screen OCR with Claude.",
   "main": "main.js",
   "private": true,
   "scripts": { "start": "electron ." },
