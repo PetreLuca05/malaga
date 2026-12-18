@@ -20,10 +20,12 @@
   <nav>
     <button data-view="posts" class="on">Posts</button>
     <button data-view="days">Days</button>
+    <button data-view="screenshots">Screenshots</button>
     <button data-view="projects">Projects</button>
     <button data-view="ai">AI and spending</button>
     <button data-view="writing">Writing</button>
     <button data-view="history">Backfill history</button>
+    <button id="shootScreen" title="Takes a picture of your whole screen 30 seconds after you press it">Screenshot in 30s</button>
     <button id="openFolder" class="link">Open WorkLog folder</button>
   </nav>
 
@@ -72,6 +74,12 @@
       <div id="picker" class="picker"></div>
       <div id="dayBody" class="md"></div>
     </article>
+  </section>
+
+  <section id="screenshots" class="view">
+    <h2>Screenshots</h2>
+    <p class="note">Every picture and clip, newest first. Click one to see it full size. Star the ones you want in a post.</p>
+    <div id="allShots"></div>
   </section>
 
   <section id="projects" class="view">

@@ -4,3 +4,4 @@ node_modules/
 app/windows-helper
 .DS_Store
 *.command
+.env

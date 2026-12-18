@@ -53,19 +53,33 @@ async function showShots() {
   const items = await W.media(day);
   $('dayBody').className = 'grid';
   $('dayBody').innerHTML = items.length ? '' : '<p class="empty">No screenshots this day yet. They are taken every 15 minutes while you work in a code editor or on a preview of your own site.</p>';
-  for (const m of items) {
-    const card = document.createElement('div');
-    card.className = 'shot' + (m.pick ? ' pick' : '');
-    const el = document.createElement(m.video ? 'video' : 'img');
-    el.src = m.url; if (m.video) { el.muted = true; el.loop = true; el.onmouseenter = () => el.play(); el.onmouseleave = () => el.pause(); }
-    el.onclick = () => openViewer(m);
-    const bar = document.createElement('div');
-    bar.innerHTML = `<small>${esc(m.name.replace(/\.\w+$/, ''))}</small>`;
-    const star = document.createElement('button'); star.className = 'star'; star.textContent = m.pick ? '★' : '☆'; star.title = 'Use in a post';
-    star.onclick = async () => { await W.togglePick(day, m.name); showShots(); };
-    const show = document.createElement('button'); show.textContent = '↗'; show.title = 'Show in folder'; show.onclick = () => W.reveal(day, m.name);
-    const del = document.createElement('button'); del.textContent = '✕'; del.title = 'Move to Trash'; del.onclick = async () => { await W.deleteMedia(day, m.name); showShots(); };
-    bar.append(star, show, del); card.append(el, bar); $('dayBody').append(card);
+  for (const m of items) $('dayBody').append(shotCard(day, m, showShots));
+}
+
+function shotCard(d, m, refresh) {
+  const card = document.createElement('div');
+  card.className = 'shot' + (m.pick ? ' pick' : '');
+  const el = document.createElement(m.video ? 'video' : 'img');
+  el.src = m.url; if (m.video) { el.muted = true; el.loop = true; el.onmouseenter = () => el.play(); el.onmouseleave = () => el.pause(); }
+  el.onclick = () => openViewer(m);
+  const bar = document.createElement('div');
+  bar.innerHTML = `<small>${esc(m.name.replace(/\.\w+$/, ''))}</small>`;
+  const star = document.createElement('button'); star.className = 'star'; star.textContent = m.pick ? '★' : '☆'; star.title = 'Use in a post';
+  star.onclick = async () => { await W.togglePick(d, m.name); refresh(); };
+  const show = document.createElement('button'); show.textContent = '↗'; show.title = 'Show in folder'; show.onclick = () => W.reveal(d, m.name);
+  const del = document.createElement('button'); del.textContent = '✕'; del.title = 'Move to Trash'; del.onclick = async () => { await W.deleteMedia(d, m.name); refresh(); };
+  bar.append(star, show, del); card.append(el, bar);
+  return card;
+}
+
+async function showAllShots() {
+  const box = $('allShots'); const groups = await W.allMedia();
+  box.innerHTML = groups.length ? '' : '<p class="empty">No screenshots yet. Press Screenshot in 30s, or they are taken automatically while you work.</p>';
+  for (const g of groups) {
+    const h = document.createElement('h3'); h.className = 'shotDay'; h.textContent = `${nice(g.day)}${g.day === today() ? ' · Today' : ''} · ${g.items.length}`;
+    const grid = document.createElement('div'); grid.className = 'grid';
+    for (const m of g.items) grid.append(shotCard(g.day, m, showAllShots));
+    box.append(h, grid);
   }
 }
 
@@ -169,7 +183,9 @@ function drawAI() {
 document.querySelectorAll('nav [data-view]').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav [data-view]').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === b.dataset.view));
+  if (b.dataset.view === 'screenshots') showAllShots();
 });
+W.onShowView(view => { const b = document.querySelector(`nav [data-view="${view}"]`); if (b) b.click(); });
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; showDay(); });
 $('active').onchange = async e => { await W.setActive(e.target.checked); load(); };
 $('aiOn').onchange = async e => { await W.setAI(e.target.checked); load(); };
@@ -190,6 +206,17 @@ $('saveKey').onclick = async () => {
 $('removeKey').onclick = async () => { await W.removeKey(); $('keyMsg').textContent = 'Removed. Drafts are plain summaries until you add a key.'; load(); };
 $('openFolder').onclick = () => W.openFolder();
 $('shootNow').onclick = async e => { e.target.disabled = true; const n = await W.captureNow(); e.target.disabled = false; $('shotNote').textContent = n ? `Took ${n}.` : 'No code editor or preview of your work on screen right now.'; day = today(); load(); };
+$('shootScreen').onclick = async e => {
+  const b = e.target, label = 'Screenshot in 30s'; b.disabled = true;
+  let left = 30; b.textContent = `Screenshot in ${left}s…`;
+  const tick = setInterval(() => { b.textContent = `Screenshot in ${Math.max(--left, 0)}s…`; }, 1000);
+  const n = await W.captureScreenLater(30);
+  clearInterval(tick);
+  b.textContent = n ? `Saved${n > 1 ? ` (${n} displays)` : ''} ✓` : 'Failed: check Screen Recording';
+  setTimeout(() => { b.textContent = label; b.disabled = false; }, 4000);
+  if (tab === 'shots') { day = today(); load(); }
+  if ($('screenshots').classList.contains('on')) showAllShots();
+};
 $('recordBtn').onclick = () => recorder ? recorder.stop() : pickSource();
 W.onRefresh(load);
 setInterval(load, 60 * 1000);

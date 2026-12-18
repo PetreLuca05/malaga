@@ -114,3 +114,5 @@ ul.seo{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
 ul.seo li{font-size:12px;padding:3px 9px;border-radius:999px;background:var(--raise);color:var(--muted)}
 ul.seo li.ok{color:var(--text)}
 ul.seo li.bad{color:var(--accent)}
+.shotDay{font-size:13px;color:var(--muted);margin:22px 0 10px;font-weight:600}
+.shotDay:first-child{margin-top:8px}

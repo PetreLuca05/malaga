@@ -1,6 +1,6 @@
 // Background Watcher: the eye in the menu bar (Mac) or tray (Windows).
 // Click it to open the window. The watcher itself is worklog.py, run every hour by launchd / Task Scheduler.
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, desktopCapturer, powerMonitor, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, desktopCapturer, powerMonitor, Notification, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -134,6 +134,91 @@ function createWindow() {
   win.on('close', e => { if (!app.isQuitting) { e.preventDefault(); win.hide(); if (MAC) app.dock.hide(); } });
 }
 
+// ---------- the "Watching" overlay ----------
+// While the app runs, every display gets a red border and a "Watching" label in the bottom-left corner.
+// It lets every click through, never takes focus, and is left out of screenshots and clips.
+let overlays = [];
+const OVERLAY_KEYS = MAC
+  ? { on: 'Control+Alt+Command+W', off: 'Control+Alt+Command+H', ocr: 'Control+Alt+Command+O', onText: '⌃⌥⌘W', offText: '⌃⌥⌘H', ocrText: '⌃⌥⌘O' }
+  : { on: 'Control+Alt+Shift+W', off: 'Control+Alt+Shift+H', ocr: 'Control+Alt+Shift+O', onText: 'Ctrl+Alt+Shift+W', offText: 'Ctrl+Alt+Shift+H', ocrText: 'Ctrl+Alt+Shift+O' };
+const overlayOn = () => readJSON(CONFIG, {}).overlay !== false;
+
+function setOverlay(on) {
+  saveConfig(c => { c.overlay = !!on; });
+  drawOverlays();
+}
+
+function overlayShortcuts() {
+  globalShortcut.register(OVERLAY_KEYS.on, () => setOverlay(true));
+  globalShortcut.register(OVERLAY_KEYS.off, () => setOverlay(false));
+  globalShortcut.register(OVERLAY_KEYS.ocr, ocrScreen);
+}
+
+// ---------- screen OCR ----------
+// The OCR shortcut photographs the display under the mouse, has Claude read it (ocr.js),
+// and shows the text in a card in that display's overlay, bottom left.
+let ocrBusy = false;
+let lastOcr = null;                                      // { displayId, msg }: shown again if the overlays are redrawn
+
+function showOcr(displayId, msg) {
+  lastOcr = { displayId, msg };
+  const o = overlays.find(o => !o.isDestroyed() && o.displayId === displayId);
+  if (o) { o.webContents.send('ocr', msg); return; }
+  if (msg.state === 'busy' || !Notification.isSupported()) return;
+  // The overlay is hidden: fall back to a notification.
+  new Notification({ title: msg.state === 'error' ? 'Screen OCR failed' : 'Screen OCR', body: msg.text.slice(0, 240) }).show();
+}
+
+async function ocrScreen() {
+  if (ocrBusy) return;
+  ocrBusy = true;
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  try {
+    showOcr(d.id, { state: 'busy', text: 'Reading the screen…' });
+    const w = Math.round(d.size.width * d.scaleFactor), h = Math.round(d.size.height * d.scaleFactor);
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: w, height: h } });
+    const src = sources.find(s => s.display_id === String(d.id)) || (sources.length === 1 && sources[0]);
+    if (!src || src.thumbnail.isEmpty()) throw new Error(MAC
+      ? 'No screenshot. Allow Background Watcher under System Settings › Privacy & Security › Screen Recording.'
+      : 'Could not take a screenshot.');
+    let img = src.thumbnail;
+    const long = Math.max(img.getSize().width, img.getSize().height);
+    if (long > 2560) img = img.resize({ [img.getSize().width >= img.getSize().height ? 'width' : 'height']: 2560, quality: 'best' });
+    const text = await require('./ocr').ocr(img.toJPEG(85));
+    showOcr(d.id, { state: 'done', text, at: new Date().toTimeString().slice(0, 5) });
+  } catch (e) {
+    showOcr(d.id, { state: 'error', text: e.message });
+  } finally {
+    ocrBusy = false;
+  }
+}
+app.on('will-quit', () => globalShortcut.unregisterAll());
+
+function drawOverlays() {
+  overlays.forEach(o => { if (!o.isDestroyed()) o.destroy(); });
+  overlays = [];
+  if (!overlayOn()) return;
+  overlays = screen.getAllDisplays().map(d => {
+    const o = new BrowserWindow({
+      ...d.bounds, frame: false, transparent: true, resizable: false, movable: false, focusable: false,
+      skipTaskbar: true, hasShadow: false, show: false, enableLargerThanScreen: true,
+      webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true, nodeIntegration: false },
+    });
+    o.displayId = d.id;
+    o.setIgnoreMouseEvents(true);
+    o.setContentProtection(true);
+    o.setAlwaysOnTop(true, 'screen-saver');
+    o.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    o.setBounds(d.bounds);
+    o.loadFile(path.join(__dirname, 'overlay.html'), { query: { on: OVERLAY_KEYS.onText, off: OVERLAY_KEYS.offText, ocr: OVERLAY_KEYS.ocrText } });
+    o.once('ready-to-show', () => o.showInactive());
+    o.webContents.once('did-finish-load', () => {
+      if (lastOcr && lastOcr.displayId === d.id && lastOcr.msg.state !== 'busy') o.webContents.send('ocr', lastOcr.msg);
+    });
+    return o;
+  });
+}
+
 function showWindow() {
   if (!win) createWindow();
   if (MAC) app.dock.show();
@@ -154,6 +239,11 @@ app.whenReady().then(() => {
     { label: 'Quit the eye (the watcher keeps running)', click: () => { app.isQuitting = true; app.quit(); } },
   ])));
   createWindow();
+  drawOverlays();
+  overlayShortcuts();
+  screen.on('display-added', drawOverlays);
+  screen.on('display-removed', drawOverlays);
+  screen.on('display-metrics-changed', drawOverlays);
   refreshTray();
   setInterval(refreshTray, 60 * 1000);
   setTimeout(autoTick, 30 * 1000);
@@ -187,10 +277,10 @@ function runNow(notify = false) {
 }
 
 // ---------- update ----------
-// Gets the newest version from GitHub (PetreLuca05/background-watcher) and restarts the app.
+// Gets the newest version from GitHub (PetreLuca05/malaga) and restarts the app.
 // Your own settings in worklog.json are kept. A folder that was copied rather than cloned is
 // connected to the repo the first time.
-const REPO = 'https://github.com/PetreLuca05/background-watcher.git';
+const REPO = 'https://github.com/PetreLuca05/malaga.git';
 
 async function updateApp(notify = false) {
   const git = (...a) => run('git', ['-C', HERE, ...a]);
@@ -211,6 +301,7 @@ async function updateApp(notify = false) {
   const before = (await git('rev-parse', 'HEAD')).stdout.trim();
   const keep = fs.existsSync(CONFIG) ? fs.readFileSync(CONFIG) : null;
   await git('checkout', '--', 'worklog.json');
+  await git('remote', 'set-url', 'origin', REPO);      // older copies pointed at background-watcher
   const pull = await git('pull', '-q', '--ff-only', 'origin', 'main');
   if (keep) fs.writeFileSync(CONFIG, keep);             // your project levels and settings stay yours
   if (!pull.ok) { say('Update failed', pull.stderr.trim().slice(0, 180)); return { ok: false, text: 'Update failed: ' + pull.stderr.trim().split('\n').pop() }; }
@@ -497,7 +588,49 @@ ipcMain.handle('remove-key', async () => {
 });
 ipcMain.handle('open-folder', () => shell.openPath(OUT));
 ipcMain.handle('media', (_e, day) => media(day));
+ipcMain.handle('all-media', () => {
+  let days = [];
+  try { days = fs.readdirSync(SHOTS).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse(); } catch {}
+  return days.map(day => ({ day, items: media(day).reverse() })).filter(d => d.items.length);
+});
 ipcMain.handle('capture-now', () => captureNow());
+ipcMain.handle('capture-screen-later', (_e, seconds = 30) => new Promise(r => setTimeout(async () => {
+  let files = [];
+  try { files = await captureScreen(); } catch {}
+  shotNotice(files);
+  r(files.length);
+}, seconds * 1000)));
+
+function shotNotice(files) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification(files.length
+    ? { title: 'Screenshot taken', body: files.length > 1 ? `Saved ${files.length} displays. Click to see them.` : 'Saved to Screenshots. Click to see it.', icon: nativeImage.createFromPath(files[0]).resize({ width: 256 }), silent: false }
+    : { title: 'Screenshot failed', body: 'Allow Background Watcher under System Settings › Privacy & Security › Screen Recording.' });
+  n.on('click', () => {
+    showWindow();
+    if (!files.length) return;
+    const go = () => win.webContents.send('show-view', 'screenshots');
+    win.webContents.isLoading() ? win.webContents.once('did-finish-load', go) : go();
+  });
+  n.show();
+}
+
+// The whole screen: one picture per display, into today's screenshots folder.
+async function captureScreen() {
+  const dir = dayFolder();
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  const displays = screen.getAllDisplays();
+  const files = displays.map((_d, i) => path.join(dir, `${stamp} Full screen${displays.length > 1 ? ' ' + (i + 1) : ''}.jpg`));
+  if (MAC) {
+    await run('/usr/sbin/screencapture', ['-x', '-t', 'jpg', ...files]);
+    return files.filter(f => fs.existsSync(f));
+  }
+  const big = displays.reduce((m, d) => Math.max(m, d.size.width * d.scaleFactor, d.size.height * d.scaleFactor), 0);
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: big, height: big } });
+  const saved = [];
+  sources.forEach((src, i) => { if (!src.thumbnail.isEmpty() && files[i]) { fs.writeFileSync(files[i], src.thumbnail.toJPEG(90)); saved.push(files[i]); } });
+  return saved;
+}
 ipcMain.handle('toggle-pick', (_e, day, name) => {
   const file = path.join(SHOTS, day, 'picks.json');
   let picks = readJSON(file, []);
